@@ -23,6 +23,7 @@ from lotus_bot.cogs.forever.registry import (
     progress_of,
     RunAttendance,
     Snapshot,
+    matching_ids,
 )
 from lotus_bot.cogs.forever.store import ForeverStore
 
@@ -881,6 +882,80 @@ async def test_pg_link_marker_returns_the_fingerprint():
     registry = PgRegistry("postgres://unused")
     registry._pool = Pool()
     assert await registry.link_marker() == (3, 17, 9, 0)
+
+
+# ------------------------------------------- gleiche ID auf anderem Realm
+
+
+async def test_a_char_of_another_realm_with_a_members_id_is_not_that_member():
+    # Fall Nekaron/Fauliger (01.12.2026): IDs gelten nur je Realm.
+    linked_rows = [
+        (1, 3037999, ME, "Fauliger Schlabersack", 60, CRIMSON, "fauliger-schlabersack"),
+        (2, 148801818, ME, "Narbash Maghrok", 22, CRIMSON, "narbash-maghrok"),
+    ]
+    member_rows = [
+        (
+            CRIMSON,
+            3037999,
+            "Nekaron Deringorian",
+            60,
+            4,
+            "druid",
+            "nekaron-deringorian",
+        ),
+        (CRIMSON, 148801818, "Narbash Maghrok", 22, 7, "hunter", "narbash-maghrok"),
+    ]
+
+    class Conn:
+        def transaction(self, **kwargs):
+            return Acquire(self)
+
+        async def fetch(self, sql, *args):
+            if "registry_api.characters" in sql:
+                return linked_rows
+            if "registry_api.guild_members" in sql:
+                return member_rows
+            return []
+
+    class Acquire:
+        def __init__(self, conn):
+            self.conn = conn
+
+        async def __aenter__(self):
+            return self.conn
+
+        async def __aexit__(self, *exc):
+            return False
+
+    class Pool:
+        def acquire(self):
+            return Acquire(Conn())
+
+    registry = PgRegistry("postgres://unused")
+    registry._pool = Pool()
+    snapshot = await registry.snapshot([CRIMSON], 1)
+    fauliger, narbash = snapshot.linked
+    nekaron, narbash_member = snapshot.members
+    assert nekaron.blizzard_id == 3037999
+    assert fauliger.blizzard_id != nekaron.blizzard_id
+    assert narbash.blizzard_id == narbash_member.blizzard_id == 148801818
+
+
+def test_matching_ids_keep_ids_of_the_same_char():
+    members = [(5, "Got Mad", "got-mad")]
+    assert matching_ids(members, [(5, "Got Mad", "got-mad")]) == ([5], [5])
+    # Ein anderer Slug-Stil allein trennt nichts, solange der Name passt.
+    assert matching_ids(members, [(5, "Got Mad", "got%20mad")]) == ([5], [5])
+
+
+def test_two_rosters_sharing_an_id_keep_their_chars_apart():
+    members = [(5, "Got Mad", "got-mad"), (5, "Neu Ling", "neu-ling")]
+    member_ids, linked_ids = matching_ids(
+        members, [(5, "Neu Ling", "neu-ling"), (5, "Faul Sack", "faul-sack")]
+    )
+    assert member_ids[0] != member_ids[1] and min(member_ids) < 0
+    assert linked_ids[0] == member_ids[1]
+    assert linked_ids[1] not in member_ids
 
 
 # ------------------------------------------------------------ kanäle je gilde
