@@ -9,6 +9,7 @@ Ansichten lesen darf.
 from __future__ import annotations
 
 import json
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
@@ -89,7 +90,8 @@ class Registry(Protocol):
 
 
 LINKED_SQL = """
-SELECT c.id, c.blizzard_character_id, p.discord_user_id, c.name, c.level, g.slug
+SELECT c.id, c.blizzard_character_id, p.discord_user_id, c.name, c.level, g.slug,
+       c.slug
   FROM registry_api.characters c
   JOIN registry_api.players p ON p.id = c.player_id
   LEFT JOIN registry_api.guilds g ON g.id = c.guild_id
@@ -97,7 +99,8 @@ SELECT c.id, c.blizzard_character_id, p.discord_user_id, c.name, c.level, g.slug
 """
 
 MEMBERS_SQL = """
-SELECT g.slug, m.blizzard_character_id, m.name, m.level, m.rank, m.class_key
+SELECT g.slug, m.blizzard_character_id, m.name, m.level, m.rank, m.class_key,
+       m.slug
   FROM registry_api.guild_members m
   JOIN registry_api.guilds g ON g.id = m.guild_id
  WHERE g.region = 'eu' AND g.slug = ANY($1::text[])
@@ -158,12 +161,18 @@ class PgRegistry:
                 runs = await conn.fetch(RUNS_SQL, host_discord_guild_id)
             # Außerhalb der Transaktion: Ein Fehler hier darf sie nicht abbrechen.
             progress = await self._progress(conn)
+        member_ids, linked_ids = matching_ids(
+            [(r[1], r[2], r[6]) for r in members],
+            [(r[1], r[3], r[6]) for r in linked],
+        )
         return Snapshot(
             linked=tuple(
-                LinkedCharacter(r[0], r[1], r[2], r[3], r[4], r[5]) for r in linked
+                LinkedCharacter(r[0], i, r[2], r[3], r[4], r[5])
+                for r, i in zip(linked, linked_ids)
             ),
             members=tuple(
-                GuildMember(r[0], r[1], r[2], r[3], r[4], r[5]) for r in members
+                GuildMember(r[0], i, r[2], r[3], r[4], r[5])
+                for r, i in zip(members, member_ids)
             ),
             runs=tuple(
                 RunAttendance(r[0], r[1], r[2], r[3])
@@ -189,6 +198,56 @@ class PgRegistry:
             logger.info("[ForeverCog] Kein Fortschritt aus Lotus Link: %s", exc)
             return {}
         return {r[0]: progress_of(r[1], r[2], r[3], r[4]) for r in rows}
+
+
+def _same_char(name_a: str, slug_a: str | None, name_b: str, slug_b: str | None):
+    if slug_a and slug_b and slug_a.casefold() == slug_b.casefold():
+        return True
+    return name_a.casefold() == name_b.casefold()
+
+
+def _stand_in(slug: str | None, name: str) -> int:
+    """Stabile negative Ersatz-ID, die keiner echten Blizzard-ID gleicht."""
+    return -(zlib.crc32((slug or name).casefold().encode()) + 1)
+
+
+def matching_ids(
+    members: list[tuple[int, str, str | None]],
+    linked: list[tuple[int, str, str | None]],
+) -> tuple[list[int], list[int]]:
+    """IDs zum Abgleich von Gildenliste und Verbindungen (je ``(id, name, slug)``).
+
+    Blizzard vergibt Char-IDs nur je Realm eindeutig (lotus-link
+    docs/forever-api.md, 01.12.2026): Ein verbundener Char eines anderen Realms
+    kann dieselbe ID tragen wie ein Gildenmitglied. Der Abgleich läuft im Bot
+    überall über die ID. Deshalb bekommt hier jeder Char, dessen ID schon ein
+    anderer Char (anderer Name und Slug) trägt, eine eigene Ersatz-ID.
+    Mitglieder behalten ihre ID, solange sie in den Gildenlisten eindeutig ist,
+    damit die gespeicherte Liste (Beitritte/Austritte) stabil bleibt.
+    """
+    by_id: dict[int, list[tuple[str, str | None]]] = {}
+    for blizzard_id, name, slug in members:
+        by_id.setdefault(blizzard_id, []).append((name, slug))
+    member_ids = []
+    for blizzard_id, name, slug in members:
+        others = by_id[blizzard_id]
+        clash = any(not _same_char(name, slug, n, s) for n, s in others)
+        member_ids.append(_stand_in(slug, name) if clash else blizzard_id)
+    linked_ids = []
+    for blizzard_id, name, slug in linked:
+        others = by_id.get(blizzard_id)
+        if not others:
+            linked_ids.append(blizzard_id)
+            continue
+        same = [n for n, s in others if _same_char(name, slug, n, s)]
+        if not same:
+            linked_ids.append(_stand_in(slug, name))
+        elif len(same) == len(others):
+            linked_ids.append(blizzard_id)
+        else:  # das passende Mitglied hat selbst eine Ersatz-ID
+            match = next((n, s) for n, s in others if _same_char(name, slug, n, s))
+            linked_ids.append(_stand_in(match[1], match[0]))
+    return member_ids, linked_ids
 
 
 def progress_of(item_level, kills, rank, professions) -> Progress:
