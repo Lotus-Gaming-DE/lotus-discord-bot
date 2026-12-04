@@ -84,9 +84,13 @@ class FakeMessage:
         self.id = message_id
         self.content = content
         self.edits = []
+        self.deleted = False
 
     async def edit(self, **kwargs):
         self.edits.append(kwargs)
+
+    async def delete(self):
+        self.deleted = True
 
 
 class FakeChannel:
@@ -106,6 +110,12 @@ class FakeChannel:
         message = FakeMessage(offset + len(self.sent), content)
         self.messages.append(message)
         return message
+
+    async def fetch_message(self, message_id):
+        for message in self.messages:
+            if message.id == message_id and not message.deleted:
+                return message
+        raise discord.NotFound(MagicMock(status=404), "unknown message")
 
 
 class FakeBot:
@@ -1011,3 +1021,81 @@ async def test_log_channels_lists_each_channel_once(setup):
     channels = await cog.log_channels()
     assert channels[0] is bot.channel
     assert len(channels) == len({c.id for c in channels}) == 3
+
+
+# ------------------------------------------------------------ /forever offen
+
+
+async def test_open_claims_are_reposted_with_button_in_their_guild_channel(world):
+    cog, bot, registry, guild = world
+    registry.loaded = {CRIMSON, SILENT}
+    registry.linked = [char(1), char(2), char(3, guild=SILENT)]
+    registry.members = [member(1), member(2), member(3, guild=SILENT)]
+    await cog.sync(T0)
+    crimson, silent = bot.log_of(CRIMSON), bot.log_of(SILENT)
+    first, second = crimson.messages[:2]
+    await cog.store.mark_done(first.id, ME, T0.isoformat())
+
+    result = await cog.repost_open(crimson.id)
+
+    assert (result.reposted, result.stale) == (1, 0) and result.report >= 1
+    assert second.deleted and not first.deleted
+    new = crimson.messages[-1]
+    assert new.content == second.content
+    assert isinstance(crimson.kwargs[-1]["view"], forever.ClaimNoticeView)
+    assert (await cog.store.notice(new.id))["label"] == "Char2"
+    assert await cog.store.notice(second.id) is None
+    assert len(silent.messages) == 1  # andere Gilde bleibt unberührt
+
+
+async def test_a_claim_no_longer_linked_is_closed_instead_of_reposted(world):
+    cog, bot, registry, guild = world
+    registry.linked = [char(1)]
+    registry.members = [member(1)]
+    await cog.sync(T0)
+    crimson = bot.log_of(CRIMSON)
+    registry.linked = []
+    await cog.sync(T0 + timedelta(minutes=10))
+    sent = len(crimson.messages)
+
+    result = await cog.repost_open(crimson.id)
+
+    assert (result.reposted, result.stale) == (0, 1)
+    assert len(crimson.messages) == sent + result.report
+    assert crimson.messages[0].edits[-1]["view"] is None
+    assert await cog.store.open_count(CRIMSON) == 0
+
+
+async def test_a_deleted_notice_is_closed(world):
+    cog, bot, registry, guild = world
+    registry.linked = [char(1)]
+    registry.members = [member(1)]
+    await cog.sync(T0)
+    crimson = bot.log_of(CRIMSON)
+    crimson.messages[0].deleted = True
+    result = await cog.repost_open(crimson.id)
+    assert result.missing == 1 and await cog.store.open_count(CRIMSON) == 0
+
+
+async def test_repost_outside_a_log_channel_does_nothing(setup):
+    cog, bot, registry = setup
+    assert await cog.repost_open(12345) is None
+
+
+async def test_open_report_starts_with_the_guild_rank_report(world):
+    cog, bot, registry, guild = world
+    registry.members = [member(1, rank=4)]  # Member-Rang ohne Verbindung
+    await cog.sync(T0)
+    crimson = bot.log_of(CRIMSON)
+    before = len(crimson.messages)
+    result = await cog.repost_open(crimson.id)
+    report = crimson.messages[before : before + result.report]
+    assert report and "Char1" in report[-1].content
+
+
+def test_repost_summary_counts_what_happened():
+    from lotus_bot.cogs.forever.slash_commands import repost_text
+
+    text = repost_text(forever.RepostResult(report=1, reposted=2, stale=1))
+    assert "**2**" in text and "1" in text
+    assert "Keine" in repost_text(forever.RepostResult(report=1))

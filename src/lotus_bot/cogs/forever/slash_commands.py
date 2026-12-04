@@ -3,6 +3,8 @@
 * ``/forever uebersicht``: je Gilde Chars gesamt und verbunden, für alle.
 * ``/forever charakter``: Char → Discord-Nutzer und dessen weitere Chars.
 * ``/forever spieler``: Discord-Nutzer → seine verbundenen Chars.
+* ``/forever offen``: Offi-Sync-Report und offene Meldungen der Gilde dieses
+  Log-Kanals neu posten.
 
 Wer zu wem gehört, sehen nur die Leitungen (wer einen Log-Kanal der Gilden sieht, oder Admins),
 so sagt es die Datenschutzerklärung von Lotus Link. Antworten sind nur für
@@ -171,6 +173,50 @@ async def spieler(interaction: discord.Interaction, nutzer: discord.User) -> Non
     chars = characters_of(nutzer.id, snapshot)
     cog.remember(nutzer)
     await _send(interaction, player_text(cog.who(nutzer.id), chars))
+
+
+@forever_group.command(
+    name="offen",
+    description="Alles Offene dieser Gilde: Rang-Report und offene Claims (im Log-Kanal)",
+)
+async def offen(interaction: discord.Interaction) -> None:
+    cog = interaction.client.get_cog("ForeverCog")
+    if cog is None:
+        await interaction.response.send_message(
+            "Lotus Link ist gerade nicht angebunden.", ephemeral=True
+        )
+        return
+    if not await is_leader(interaction, cog):
+        await interaction.response.send_message(
+            "🚫 Das können nur die Gildenleitungen.", ephemeral=True
+        )
+        return
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    result = await cog.repost_open(interaction.channel_id)
+    if result is None:
+        await interaction.followup.send(
+            "Bitte im Log-Kanal der Gilde eingeben, deren Meldungen du sehen willst.",
+            ephemeral=True,
+        )
+        return
+    await interaction.followup.send(repost_text(result), ephemeral=True)
+
+
+def repost_text(result) -> str:
+    lines = ["📋 Offi-Sync-Report gepostet."] if result.report else []
+    if not (result.reposted or result.stale or result.missing or result.failed):
+        return "\n".join(lines + ["✅ Keine offenen Claims für diese Gilde."])
+    lines.append(f"🔁 Offene Claims neu gepostet: **{result.reposted}**")
+    if result.stale:
+        lines.append(
+            f"Überholt und abgeschlossen: {result.stale} "
+            "(Char nicht mehr mit der Gilde verbunden)"
+        )
+    if result.missing:
+        lines.append(f"Alte Nachricht gelöscht, abgeschlossen: {result.missing}")
+    if result.failed:
+        lines.append(f"⚠️ Nicht geschafft: {result.failed}, bitte später nochmal")
+    return "\n".join(lines)
 
 
 __all__ = ["forever_group", "is_leader"]
