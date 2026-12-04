@@ -325,6 +325,26 @@ class ForeverStore:
         )
         return [tuple(row) for row in await cur.fetchall()]
 
+    async def open_notices(self, guild_slug: str) -> list[tuple[int, str, str]]:
+        """Alle offenen Meldungen einer Gilde, älteste zuerst: (ID, Art, Name)."""
+        db = await self._conn()
+        cur = await db.execute(
+            "SELECT message_id, kind, label FROM notices WHERE guild_slug = ?"
+            " AND done_by IS NULL ORDER BY created_at, message_id",
+            (guild_slug,),
+        )
+        return [tuple(row) for row in await cur.fetchall()]
+
+    async def move_notice(self, old_id: int, new_id: int) -> None:
+        """Eine neu gepostete Meldung übernimmt den Eintrag der alten."""
+        async with self._lock:
+            db = await self._conn()
+            await db.execute(
+                "UPDATE notices SET message_id = ? WHERE message_id = ?",
+                (new_id, old_id),
+            )
+            await db.commit()
+
     async def open_count(self, guild_slug: str) -> int:
         db = await self._conn()
         cur = await db.execute(

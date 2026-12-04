@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from dataclasses import dataclass
 from collections.abc import Callable, Iterable
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
@@ -609,6 +610,97 @@ class ForeverCog(ManagedTaskCog):
             allowed_mentions=NO_PINGS,
         )
 
+    async def repost_open(self, channel_id: int) -> RepostResult | None:
+        """Kleiner Report für die Gilden dieses Kanals: erst der Offi-Sync
+        (wer hoch- oder runtergestuft werden muss), dann alle offenen Meldungen
+        neu gepostet, mit Button.
+
+        Die alte Nachricht wird gelöscht (der Bot hat sie selbst gepostet und
+        führt sie). Ein Claim, dessen Char laut Lotus Link nicht mehr in dieser
+        Gilde verbunden ist, wird nicht neu gepostet, sondern als überholt
+        abgeschlossen. ``None``: Der Kanal ist kein Log-Kanal einer Gilde.
+        """
+        guilds = []
+        channel = None
+        for guild in GUILDS:
+            candidate = await self._channel(guild)
+            if candidate is not None and candidate.id == channel_id:
+                guilds.append(guild)
+                channel = candidate
+        if channel is None:
+            return None
+        snapshot = self._last_snapshot or await self.sync()
+        result = RepostResult()
+        now = datetime.now(timezone.utc).isoformat()
+        if snapshot is not None:
+            absent = await self.store.departed()
+            grace = await self._grace_sections(
+                snapshot, absent, datetime.now(timezone.utc)
+            )
+            for guild in guilds:
+                chunks = self.report_chunks(
+                    snapshot, absent, grace.get(guild.slug), guilds=(guild,)
+                )
+                if not chunks:
+                    chunks = [
+                        f"{guild.tag} · ✅ Offi-Sync: Ränge und Verbindungen passen."
+                    ]
+                result.report += await self._send(chunks, channel=channel)
+        for guild in guilds:
+            linked = _linked_names(snapshot, guild) if snapshot else None
+            for message_id, kind, label in await self.store.open_notices(guild.slug):
+                try:
+                    old = await channel.fetch_message(message_id)
+                except discord.NotFound:
+                    await self.store.mark_done(message_id, 0, now)
+                    result.missing += 1
+                    continue
+                except (discord.Forbidden, discord.HTTPException) as exc:
+                    logger.warning("[ForeverCog] Meldung nicht lesbar: %s", exc)
+                    result.failed += 1
+                    continue
+                if kind == "link" and linked is not None and label not in linked:
+                    await self.store.mark_done(message_id, 0, now)
+                    await self._close_stale(old)
+                    result.stale += 1
+                    continue
+                view = (
+                    DemoteNoticeView(self)
+                    if kind == "discord_left"
+                    else ClaimNoticeView(self)
+                )
+                try:
+                    new = await channel.send(
+                        old.content, view=view, allowed_mentions=NO_PINGS
+                    )
+                except (discord.Forbidden, discord.HTTPException) as exc:
+                    logger.warning("[ForeverCog] Meldung nicht neu gepostet: %s", exc)
+                    result.failed += 1
+                    continue
+                await self.store.move_notice(message_id, new.id)
+                try:
+                    await old.delete()
+                except (discord.Forbidden, discord.HTTPException):
+                    await self._close_stale(old, reposted=True)
+                result.reposted += 1
+        return result
+
+    @staticmethod
+    async def _close_stale(message, *, reposted: bool = False) -> None:
+        note = (
+            "↪️ Neu gepostet, bitte die neue Meldung nutzen."
+            if reposted
+            else "~~Überholt~~: Der Char ist nicht mehr mit dieser Gilde verbunden."
+        )
+        try:
+            await message.edit(
+                content=f"{message.content}\n{note}",
+                view=None,
+                allowed_mentions=NO_PINGS,
+            )
+        except (discord.Forbidden, discord.HTTPException) as exc:
+            logger.warning("[ForeverCog] Alte Meldung nicht geändert: %s", exc)
+
     # -------------------------------------------------------------- discord
 
     def _main_guild(self):
@@ -947,6 +1039,25 @@ class ForeverCog(ManagedTaskCog):
         super().cog_unload()
         await self.registry.close()
         await self.store.close()
+
+
+@dataclass
+class RepostResult:
+    report: int = 0
+    reposted: int = 0
+    stale: int = 0
+    missing: int = 0
+    failed: int = 0
+
+
+def _linked_names(snapshot: Snapshot, guild: ForeverGuild) -> set[str]:
+    """Namen der Chars, die laut Lotus Link mit dieser Gilde verbunden sind."""
+    roster_guild = {m.blizzard_id: m.guild_slug for m in snapshot.members}
+    return {
+        c.name
+        for c in snapshot.linked
+        if (g := lotus_guild_of(c, roster_guild)) is not None and g.slug == guild.slug
+    }
 
 
 def may_handle(user, guild: ForeverGuild) -> bool:
