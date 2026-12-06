@@ -214,6 +214,7 @@ class MyBot(commands.Bot):
             community,
             dev,
             forever,
+            giveaway,
             ptcgp,
             quiz,
             wcr,
@@ -231,6 +232,7 @@ class MyBot(commands.Bot):
         await backup.setup(self)
         await website.setup(self)
         await forever.setup(self)
+        await giveaway.setup(self)
 
         await self.tree.sync(guild=self.main_guild)
 

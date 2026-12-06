@@ -29,6 +29,11 @@ src/lotus_bot/
                         log/daily channel (ForeverGuild.log_channel_id/daily_channel_id
                         in logic.py; None = shared #wow-logs / old digest channel, used
                         by Crimson). No self-pick panel: roles come from links only.
+    giveaway/           Giveaways of the Forever guilds: leaders get a 24 h form link via
+                        /gewinnspiel (www.LotusGaming.de/gewinnspiel), bot polls the website
+                        (/api/gewinnspiel, WEBSITE_VOICE_TOKEN) every 20 s, posts in the guild's
+                        chat channel (CHANNELS in logic.py) with a join button, draws ranked
+                        winners, re-roll per place. Data kept 90 days after the end.
     community/          Server-wide info panel in #infos-und-regeln
     champion/           Points and champion roles (data/champion/roles.json)
     quiz/               Quiz (WoW + WCR questions, duels, scheduler)
