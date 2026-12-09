@@ -41,6 +41,7 @@ class GuildMember:
     level: int
     rank: int
     class_key: str | None = None
+    race_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -65,6 +66,8 @@ class Progress:
     honorable_kills: int | None = None
     pvp_rank: int | None = None
     professions: tuple[tuple[int, str, int], ...] = ()
+    race_id: int | None = None
+    gender: str | None = None
 
 
 @dataclass(frozen=True)
@@ -100,7 +103,7 @@ SELECT c.id, c.blizzard_character_id, p.discord_user_id, c.name, c.level, g.slug
 
 MEMBERS_SQL = """
 SELECT g.slug, m.blizzard_character_id, m.name, m.level, m.rank, m.class_key,
-       m.slug
+       m.slug, {race}
   FROM registry_api.guild_members m
   JOIN registry_api.guilds g ON g.id = m.guild_id
  WHERE g.region = 'eu' AND g.slug = ANY($1::text[])
@@ -112,8 +115,17 @@ SELECT slug FROM registry_api.guilds
 """
 
 PROGRESS_SQL = """
-SELECT character_id, average_item_level, honorable_kills, pvp_rank, professions
+SELECT character_id, average_item_level, honorable_kills, pvp_rank, professions,
+       {extra}
   FROM registry_api.character_progress
+"""
+
+# Rasse und Geschlecht kamen mit lotus-link Migration 0023 (09.12.2026). Ein
+# älteres Lotus Link ohne die Spalten liefert sie einfach nicht.
+RACE_SQL = """
+SELECT count(*) FROM information_schema.columns
+ WHERE table_schema = 'registry_api' AND table_name = 'guild_members'
+   AND column_name = 'race_id'
 """
 
 # Billiger Fingerabdruck der verbundenen Chars: ändert sich, sobald jemand
@@ -154,13 +166,17 @@ class PgRegistry:
     ) -> Snapshot:
         pool = await self._get_pool()
         async with pool.acquire() as conn:
+            has_race = bool(await conn.fetchval(RACE_SQL))
             async with conn.transaction(readonly=True, isolation="repeatable_read"):
                 linked = await conn.fetch(LINKED_SQL)
-                members = await conn.fetch(MEMBERS_SQL, guild_slugs)
+                members = await conn.fetch(
+                    MEMBERS_SQL.format(race="m.race_id" if has_race else "NULL"),
+                    guild_slugs,
+                )
                 loaded = await conn.fetch(ROSTERS_SQL, guild_slugs)
                 runs = await conn.fetch(RUNS_SQL, host_discord_guild_id)
             # Außerhalb der Transaktion: Ein Fehler hier darf sie nicht abbrechen.
-            progress = await self._progress(conn)
+            progress = await self._progress(conn, has_race)
         member_ids, linked_ids = matching_ids(
             [(r[1], r[2], r[6]) for r in members],
             [(r[1], r[3], r[6]) for r in linked],
@@ -171,7 +187,7 @@ class PgRegistry:
                 for r, i in zip(linked, linked_ids)
             ),
             members=tuple(
-                GuildMember(r[0], i, r[2], r[3], r[4], r[5])
+                GuildMember(r[0], i, r[2], r[3], r[4], r[5], r[7])
                 for r, i in zip(members, member_ids)
             ),
             runs=tuple(
@@ -190,14 +206,15 @@ class PgRegistry:
         return tuple(row)
 
     @staticmethod
-    async def _progress(conn) -> dict[int, Progress]:
+    async def _progress(conn, has_race: bool = False) -> dict[int, Progress]:
         """Eigene Abfrage: Ein älteres Lotus Link ohne diese Ansicht stört nichts."""
+        extra = "race_id, gender" if has_race else "NULL, NULL"
         try:
-            rows = await conn.fetch(PROGRESS_SQL)
+            rows = await conn.fetch(PROGRESS_SQL.format(extra=extra))
         except Exception as exc:  # z. B. UndefinedTableError vor dem Update
             logger.info("[ForeverCog] Kein Fortschritt aus Lotus Link: %s", exc)
             return {}
-        return {r[0]: progress_of(r[1], r[2], r[3], r[4]) for r in rows}
+        return {r[0]: progress_of(r[1], r[2], r[3], r[4], r[5], r[6]) for r in rows}
 
 
 def _same_char(name_a: str, slug_a: str | None, name_b: str, slug_b: str | None):
@@ -250,7 +267,9 @@ def matching_ids(
     return member_ids, linked_ids
 
 
-def progress_of(item_level, kills, rank, professions) -> Progress:
+def progress_of(
+    item_level, kills, rank, professions, race_id=None, gender=None
+) -> Progress:
     if isinstance(professions, str):
         professions = json.loads(professions)
     skills = []
@@ -261,7 +280,9 @@ def progress_of(item_level, kills, rank, professions) -> Progress:
             )
         except (KeyError, TypeError, ValueError):
             continue
-    return Progress(item_level, kills, rank, tuple(skills))
+    if gender not in ("male", "female"):
+        gender = None
+    return Progress(item_level, kills, rank, tuple(skills), race_id, gender)
 
     async def close(self) -> None:
         if self._pool is not None:
