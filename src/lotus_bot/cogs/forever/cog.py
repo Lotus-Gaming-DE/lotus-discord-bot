@@ -18,9 +18,11 @@ dann läuft der Abgleich sofort, damit die Leitung neue Verbindungen gleich sieh
 * Täglich um 9 Uhr → Offi-Sync-Report je Gilde (Ränge, die nicht passen).
 * Täglich um 9 Uhr → Tagesbericht je Gilde im Daily-Report-Kanal (derselbe
   Kanal wie früher der Black-Lotus-Digest): Neuzugänge, neu verbundene Chars,
-  Stufen-Meilensteine und Dungeon-Runs mit Champion-Punkten.
-* Champion-Punkte auch für Berufe-Skill, ehrenhafte Siege, PvP-Rang und
-  Itemlevel (Lotus Link liefert sie täglich, nur über dem ersten Wert).
+  Stufe 60, Beruf 300, PvP-Rang, Itemlevel und Dungeon-Runs mit
+  Champion-Punkten. Ohne Erwähnungen, dafür mit Symbolen für Klasse, Rasse und
+  Geschlecht (``daily.py``, ``icons.py``).
+* Champion-Punkte auch für Beruf 300, PvP-Rang und Itemlevel (Lotus Link
+  liefert sie täglich, nur über dem ersten Wert).
 * Champion-Punkte nur für Fortschritt nach dem Verbinden: Stufen-Meilensteine
   über dem Ausgangsstand und Dungeon-Runs auf diesem Server, die nach dem Start
   dieses Systems stattgefunden haben. Twinks zählen voll.
@@ -50,7 +52,6 @@ from .logic import (
     ForeverGuild,
     build_report,
     class_name,
-    daily_sections,
     discord_left_notice,
     guild_left_notice,
     link_notice,
@@ -64,6 +65,8 @@ from .logic import (
     role_holders,
     roster_is_plausible,
 )
+from .daily import DailyReport, Identity, build_daily, pack
+from .icons import bundled_images, sync_emojis
 from .registry import (
     GuildMember,
     LinkedCharacter,
@@ -113,6 +116,7 @@ class ForeverCog(ManagedTaskCog):
         self._last_round: datetime | None = None
         self._link_marker: tuple | None = None
         self._names: dict[int, str] = {}  # Discord-Nutzernamen, auch von Gegangenen
+        self.emojis: dict[str, str] = {}  # Symbole für den Tagesbericht
         if hasattr(bot, "add_view"):
             bot.add_view(ClaimNoticeView(self))
             bot.add_view(DemoteNoticeView(self))
@@ -123,6 +127,7 @@ class ForeverCog(ManagedTaskCog):
 
     async def _loop(self) -> None:
         await self.bot.wait_until_ready()
+        await self.load_emojis()
         while True:
             try:
                 await self.tick()
@@ -151,6 +156,10 @@ class ForeverCog(ManagedTaskCog):
             await self.post_daily(snapshot, now)
         await self.ping_if_due(now)
         return True
+
+    async def load_emojis(self) -> None:
+        self.emojis = await sync_emojis(self.bot, bundled_images())
+        logger.info("[ForeverCog] %d Symbole geladen.", len(self.emojis))
 
     async def _fetch_marker(self) -> tuple | None:
         try:
@@ -187,8 +196,8 @@ class ForeverCog(ManagedTaskCog):
             tracked = await self.store.tracked()
             links: list[tuple[LinkedCharacter, ForeverGuild, GuildMember | None]] = []
             seen: set[int] = set()
-            # Gilde je Nutzer für den Tagesbericht: die seines höchsten Chars.
-            home: dict[int, tuple[int, str]] = {}
+            # Gilde und Char je Nutzer für den Tagesbericht: sein höchster Char.
+            home: dict[int, tuple[int, str, str]] = {}
 
             for char in snapshot.linked:
                 guild = lotus_guild_of(char, roster_guild)
@@ -197,8 +206,8 @@ class ForeverCog(ManagedTaskCog):
                 seen.add(char.character_id)
                 member = member_by_id.get(char.blizzard_id)
                 level = max(char.level, member.level if member else 0)
-                if level > home.get(char.discord_user_id, (-1, ""))[0]:
-                    home[char.discord_user_id] = (level, guild.slug)
+                if level > home.get(char.discord_user_id, (-1, "", ""))[0]:
+                    home[char.discord_user_id] = (level, guild.slug, char.name)
                 known = tracked.get(char.character_id)
                 if known is None:
                     # Ausgangsstand: was bis jetzt erreicht ist, zählt nicht.
@@ -275,7 +284,7 @@ class ForeverCog(ManagedTaskCog):
                         user_home[1],
                         "run",
                         run.discord_user_id,
-                        "",
+                        user_home[2],
                         int(run.is_organizer),
                         points,
                         stamp,
@@ -899,25 +908,31 @@ class ForeverCog(ManagedTaskCog):
         gepostet ist, wird gelöscht. Scheitert ein Post, bleibt der Rest für
         die nächste Runde liegen.
         """
-        from lotus_bot.cogs.wow.cog import _pack_digest_sections_into_chunks
-
         now = now or datetime.now(timezone.utc)
+        local = now.astimezone(BERLIN)
         linked_ids = {c.blizzard_id for c in snapshot.linked}
+        identities = identities_of(snapshot)
+        logger.info(
+            "[ForeverCog] Fortschritt: %d Chars, %d mit Berufen.",
+            len(snapshot.progress),
+            sum(1 for p in snapshot.progress.values() if p.professions),
+        )
         posted = 0
         for guild in GUILDS:
             events = await self.store.pending_events(guild.slug)
-            await self.learn_names(
-                [e.discord_user_id for e in events if e.discord_user_id is not None]
-            )
             members = [m for m in snapshot.members if m.guild_slug == guild.slug]
-            sections = daily_sections(
+            report = build_daily(
                 guild,
                 events,
                 len(members),
                 sum(1 for m in members if m.blizzard_id in linked_ids),
-                self.who,
+                identities.get(guild.slug, {}),
+                self.emojis,
+                local,
             )
-            if not sections:
+            if report is None:
+                if events:  # nur Ereignisse, die nicht mehr gezeigt werden
+                    await self.store.drop_events([e.event_id for e in events])
                 continue
             channel = await self._daily_channel(guild)
             if channel is None:
@@ -925,13 +940,19 @@ class ForeverCog(ManagedTaskCog):
                     "[ForeverCog] Daily-Report-Kanal für %s nicht gefunden.", guild.slug
                 )
                 return posted  # Ereignisse bleiben liegen
-            chunks = _pack_digest_sections_into_chunks(sections)
-            sent = await self._send(chunks, channel)
+            views = daily_views(report)
+            sent = 0
+            for view in views:
+                try:
+                    await channel.send(view=view, allowed_mentions=NO_PINGS)
+                except (discord.Forbidden, discord.HTTPException) as exc:
+                    logger.warning("[ForeverCog] Tagesbericht nicht gesendet: %s", exc)
+                    break
+                sent += 1
             posted += sent
-            if sent < len(chunks):
+            if sent < len(views):
                 return posted  # nicht abhaken, nächste Runde erneut
             await self.store.drop_events([e.event_id for e in events])
-        local = now.astimezone(BERLIN)
         await self.store.set_setting(LAST_DAILY_KEY, local.date().isoformat())
         return posted
 
@@ -1048,6 +1069,60 @@ class RepostResult:
     stale: int = 0
     missing: int = 0
     failed: int = 0
+
+
+def identities_of(snapshot: Snapshot) -> dict[str, dict[str, Identity]]:
+    """Klasse, Rasse und Geschlecht je Gilde und Charname (klein).
+
+    Die Gildenliste kennt Klasse und Rasse, das Geschlecht nur das Profil
+    verbundener Chars (Lotus Link, Fortschritt).
+    """
+    profile: dict[int, tuple[int | None, str | None]] = {}
+    for char in snapshot.linked:
+        progress = snapshot.progress.get(char.character_id)
+        if progress is not None:
+            profile[char.blizzard_id] = (progress.race_id, progress.gender)
+    by_guild: dict[str, dict[str, Identity]] = {}
+    for m in snapshot.members:
+        race, gender = profile.get(m.blizzard_id, (None, None))
+        by_guild.setdefault(m.guild_slug, {})[m.name.casefold()] = Identity(
+            m.class_key, m.race_id or race, gender
+        )
+    return by_guild
+
+
+def daily_views(report: DailyReport) -> list[discord.ui.LayoutView]:
+    """Ein farbiger Kasten je Nachricht, Abschnitte durch Linien getrennt."""
+    views = []
+    for blocks in pack(report):
+        children: list[discord.ui.Item] = []
+        for block in blocks:
+            if children:
+                children.append(
+                    discord.ui.Separator(spacing=discord.SeparatorSpacing.large)
+                )
+            children.append(discord.ui.TextDisplay(block))
+        view = discord.ui.LayoutView(timeout=None)
+        view.add_item(
+            discord.ui.Container(*children, accent_colour=discord.Colour(report.accent))
+        )
+        views.append(view)
+    return views
+
+
+def view_text(view: discord.ui.LayoutView) -> str:
+    """Der ganze Text eines Berichts (für Tests und Logs)."""
+    parts: list[str] = []
+
+    def walk(item) -> None:
+        if isinstance(item, discord.ui.TextDisplay):
+            parts.append(item.content)
+        for child in getattr(item, "children", ()):
+            walk(child)
+
+    for item in view.children:
+        walk(item)
+    return "\n".join(parts)
 
 
 def _linked_names(snapshot: Snapshot, guild: ForeverGuild) -> set[str]:

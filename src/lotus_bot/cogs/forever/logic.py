@@ -116,16 +116,15 @@ CLASS_NAMES_DE = {
     "druid": "Druide",
 }
 
-# Stufen-Meilensteine wie bei Black Lotus, um Stufe 20 ergänzt.
-LEVEL_MILESTONE_POINTS = {20: 3, 30: 5, 40: 10, 50: 20, 60: 50}
+# Im Softcore ist nur die Höchststufe ein Meilenstein (Gerrit, 09.12.2026).
+LEVEL_MILESTONE_POINTS = {60: 50}
 RUN_POINTS = 3
 RUN_ORGANIZER_POINTS = 5
 
-# Fortschritt aus Lotus Link (Gerrit, 17.11.2026: „alle vier“). Berufe und
-# Itemlevel wie früher bei Black Lotus. Punkte gibt es nur über dem Ausgangsstand.
-PROFESSION_SKILL_POINTS = {75: 3, 150: 6, 225: 12, 300: 25}
+# Fortschritt aus Lotus Link. Punkte gibt es nur über dem Ausgangsstand.
+# Seit 09.12.2026 (Gerrit): Berufe nur noch für 300, keine ehrenhaften Siege mehr.
+PROFESSION_SKILL_POINTS = {300: 25}
 ITEM_LEVEL_POINTS = {50: 2, 55: 2, 60: 5, 65: 8, 70: 15, 75: 25}
-HONORABLE_KILL_POINTS = {100: 3, 500: 6, 1000: 12, 5000: 25, 10000: 50}
 # Jeder neue PvP-Rang zählt, höhere mehr.
 PVP_RANK_POINTS = {
     r: 3 if r <= 4 else 6 if r <= 8 else 12 if r <= 11 else 25 for r in range(1, 15)
@@ -171,10 +170,6 @@ def progress_metrics(progress) -> list[Metric]:
     if progress.average_item_level is not None:
         metrics.append(
             Metric("ilvl", "ilvl", "", progress.average_item_level, ITEM_LEVEL_POINTS)
-        )
-    if progress.honorable_kills is not None:
-        metrics.append(
-            Metric("hk", "hk", "", progress.honorable_kills, HONORABLE_KILL_POINTS)
         )
     if progress.pvp_rank is not None:
         metrics.append(
@@ -523,155 +518,3 @@ def ping_text(
     if open_total > len(rows):
         lines.append(f"-# Insgesamt offen: {open_total}")
     return "\n".join(lines)
-
-
-def daily_sections(
-    guild: ForeverGuild,
-    events: list,
-    roster_size: int,
-    linked_count: int,
-    name_of: Callable[[int], str] = mention,
-) -> list[tuple[str | None, list[str]]]:
-    """Tagesbericht einer Gilde für den Daily-Report-Kanal.
-
-    ``events`` sind die ``DailyEvent`` seit dem letzten Bericht. Ohne Ereignis
-    gibt es keinen Bericht (leere Liste), damit der Kanal ruhig bleibt.
-    """
-    if not events:
-        return []
-
-    def tail(user_id: int | None, points: int = 0) -> str:
-        if user_id is None:
-            return ""
-        bonus = f" (+{points} Champion-Punkte)" if points else ""
-        return f" - {name_of(user_id)}{bonus}"
-
-    head = [f"{guild.tag} · 📰 **Tagesbericht**"]
-    if roster_size:
-        head.append(
-            f"-# {roster_size} Chars in der Gilde, {linked_count} davon "
-            "per Lotus Link verbunden"
-        )
-    sections: list[tuple[str | None, list[str]]] = [(None, head)]
-
-    joined = sorted(
-        (e for e in events if e.kind == "joined"),
-        key=lambda e: (-e.value, e.name.casefold()),
-    )
-    if joined:
-        sections.append(
-            (
-                "**Herzlich willkommen in der Gilde** 👋",
-                [
-                    f"- **{e.name}** (Level {e.value}"
-                    + (f" {e.detail}" if e.detail else "")
-                    + ")"
-                    + tail(e.discord_user_id)
-                    for e in joined
-                ],
-            )
-        )
-
-    linked = sorted(
-        (e for e in events if e.kind == "link"), key=lambda e: e.name.casefold()
-    )
-    if linked:
-        sections.append(
-            (
-                "**Neu mit Lotus Link verbunden** 🔗",
-                [f"- **{e.name}**{tail(e.discord_user_id)}" for e in linked],
-            )
-        )
-
-    # Mehrere Meilensteine eines Chars in einer Zeile, Punkte zusammengezählt.
-    levels: dict[tuple[str, int | None], list] = {}
-    for e in events:
-        if e.kind == "level":
-            levels.setdefault((e.name, e.discord_user_id), []).append(e)
-    if levels:
-        rows = sorted(
-            (
-                (max(x.value for x in group), sum(x.points for x in group), name, uid)
-                for (name, uid), group in levels.items()
-            ),
-            key=lambda row: (-row[0], row[2].casefold()),
-        )
-        sections.append(
-            (
-                "**Glückwunsch zu diesen Meilensteinen** 🏆",
-                [
-                    f"- **{name}** hat Level **{level}** erreicht{tail(uid, pts)}"
-                    for level, pts, name, uid in rows
-                ],
-            )
-        )
-
-    sections.extend(_progress_sections(events, tail))
-
-    runs: dict[int, list] = {}
-    for e in events:
-        if e.kind == "run" and e.discord_user_id is not None:
-            runs.setdefault(e.discord_user_id, []).append(e)
-    if runs:
-        lines = []
-        for uid, group in sorted(runs.items(), key=lambda item: -len(item[1])):
-            led = sum(1 for e in group if e.value)
-            count = "1 Run" if len(group) == 1 else f"{len(group)} Runs"
-            if led:
-                count += f", davon {led} geleitet"
-            pts = sum(e.points for e in group)
-            lines.append(
-                f"- {name_of(uid)}: {count} (+{pts} Champion-Punkte)",
-            )
-        sections.append(("**Dungeon-Runs mit Lotus Link** ⚔️", lines))
-    return sections
-
-
-PROGRESS_HEADERS = (
-    ("skill", "**Berufe-Meilensteine** ⚒️"),
-    ("hk", "**PvP: ehrenhafte Siege** ⚔️"),
-    ("pvprank", "**PvP: neuer Rang** 🎖️"),
-    ("ilvl", "**Ausrüstungs-Meilensteine** 🛡️"),
-)
-
-
-def _progress_sections(events: list, tail) -> list[tuple[str | None, list[str]]]:
-    """Eine Zeile je Char und Wert: höchster Meilenstein, Punkte zusammengezählt."""
-    sections: list[tuple[str | None, list[str]]] = []
-    for kind, header in PROGRESS_HEADERS:
-        grouped: dict[tuple[str, str, int | None], list] = {}
-        for e in events:
-            if e.kind == kind:
-                grouped.setdefault((e.name, e.detail, e.discord_user_id), []).append(e)
-        if not grouped:
-            continue
-        rows = sorted(
-            (
-                (
-                    max(x.value for x in group),
-                    sum(x.points for x in group),
-                    name,
-                    detail,
-                    uid,
-                )
-                for (name, detail, uid), group in grouped.items()
-            ),
-            key=lambda row: (-row[0], row[2].casefold()),
-        )
-        lines = []
-        for value, pts, name, detail, uid in rows:
-            if kind == "skill":
-                text = f"**{name}**: {detail} auf **{value}**"
-            elif kind == "hk":
-                text = f"**{name}** hat **{value:,}** ehrenhafte Siege".replace(
-                    ",", "."
-                )
-            elif kind == "pvprank":
-                text = f"**{name}** hat PvP-Rang **{value}** erreicht"
-            else:
-                text = (
-                    f"**{name}** hat ein durchschnittliches Itemlevel von **{value}**"
-                )
-            lines.append(f"- {text}{tail(uid, pts)}")
-        sections.append((header, lines))
-    return sections

@@ -100,7 +100,9 @@ class FakeChannel:
         self.kwargs = []
         self.messages = []
 
-    async def send(self, content, **kwargs):
+    async def send(self, content=None, **kwargs):
+        if content is None and "view" in kwargs:  # Tagesbericht als Kasten
+            content = forever.view_text(kwargs["view"])
         self.sent.append(content)
         self.kwargs.append(kwargs)
         # Erster Kanal zählt 1, 2, …; weitere Kanäle eigene Bereiche (IDs eindeutig).
@@ -169,9 +171,10 @@ def points(bot):
 
 
 def test_milestones_only_count_after_the_baseline():
-    assert milestones_reached(34, 41) == [40]
-    assert milestones_reached(45, 45) == []
-    assert milestones_reached(19, 60) == [20, 30, 40, 50, 60]
+    # Im Softcore zählt nur Stufe 60 (Gerrit, 09.12.2026).
+    assert milestones_reached(34, 41) == []
+    assert milestones_reached(60, 60) == []
+    assert milestones_reached(19, 60) == [60]
 
 
 async def test_already_linked_char_starts_now_without_back_pay(setup):
@@ -185,30 +188,33 @@ async def test_already_linked_char_starts_now_without_back_pay(setup):
 
 async def test_level_reached_after_linking_gives_points_once(setup):
     cog, bot, registry = setup
-    registry.linked = [char(level=34)]
+    registry.linked = [char(level=54)]
     await cog.sync(T0)
-    registry.linked = [char(level=41)]
+    registry.linked = [char(level=59)]
+    await cog.sync(T0 + timedelta(minutes=5))
+    assert points(bot) == []  # unter 60 kein Meilenstein mehr
+    registry.linked = [char(level=60)]
     await cog.sync(T0 + timedelta(minutes=10))
     await cog.sync(T0 + timedelta(minutes=20))
-    assert points(bot) == [(ME, 10)]
+    assert points(bot) == [(ME, 50)]
 
 
 async def test_roster_level_counts_when_it_is_fresher(setup):
     cog, bot, registry = setup
-    registry.linked = [char(level=29)]
+    registry.linked = [char(level=59)]
     await cog.sync(T0)
-    registry.members = [member(level=31)]
+    registry.members = [member(level=60)]
     await cog.sync(T0)
-    assert points(bot) == [(ME, 5)]
+    assert points(bot) == [(ME, 50)]
 
 
 async def test_twinks_count_fully(setup):
     cog, bot, registry = setup
-    registry.linked = [char(1, level=19), char(2, level=19)]
+    registry.linked = [char(1, level=59), char(2, level=59)]
     await cog.sync(T0)
-    registry.linked = [char(1, level=20), char(2, level=20)]
+    registry.linked = [char(1, level=60), char(2, level=60)]
     await cog.sync(T0)
-    assert points(bot) == [(ME, 3), (ME, 3)]
+    assert points(bot) == [(ME, 50), (ME, 50)]
 
 
 async def test_chars_outside_the_lotus_guilds_are_ignored(setup):
@@ -256,14 +262,14 @@ async def test_runs_count_from_the_start_on_this_server(setup):
 
 async def test_failed_points_are_retried(setup):
     cog, bot, registry = setup
-    registry.linked = [char(level=19)]
+    registry.linked = [char(level=59)]
     await cog.sync(T0)
-    registry.linked = [char(level=20)]
+    registry.linked = [char(level=60)]
     bot.champion.fail = True
     await cog.sync(T0)
     bot.champion.fail = False
     await cog.sync(T0)
-    assert points(bot) == [(ME, 3)]
+    assert points(bot) == [(ME, 50)]
 
 
 def test_report_lists_ranks_that_do_not_match():
@@ -677,18 +683,19 @@ async def daily(setup):
 
 async def test_daily_report_shows_milestone_points_once(daily):
     cog, bot, registry, channel = daily
-    registry.linked = [char(level=29)]
-    registry.members = [member(level=29), member(cid=2, level=10)]
+    registry.linked = [char(level=58)]
+    registry.members = [member(level=58), member(cid=2, level=10)]
     await cog.sync(T0)
-    registry.linked = [char(level=41)]
-    registry.members = [member(level=41), member(cid=2, level=10)]
+    registry.linked = [char(level=60)]
+    registry.members = [member(level=60), member(cid=2, level=10)]
     snapshot = await cog.sync(T0 + timedelta(hours=1))
 
     assert await cog.post_daily(snapshot, T0 + timedelta(hours=2)) == 1
     text = channel.sent[0]
     assert "Crimson Lotus" in text and "Char1" in text
-    assert "**40**" in text and "+15" in text  # 30 und 40 in einer Zeile
-    assert "2 Chars" in text and "1 davon" in text
+    assert "Stufe 60" in text and "+50" in text
+    assert "2 Chars" in text and "1 mit Lotus Link" in text
+    assert "<@" not in text  # keine Erwähnungen mehr (Gerrit, 09.12.2026)
     assert channel.kwargs[0]["allowed_mentions"] is forever.NO_PINGS
 
     # gepostet heißt erledigt: am nächsten Tag nichts doppelt
@@ -735,7 +742,7 @@ async def test_daily_report_keeps_events_when_posting_fails(daily):
     registry.members = [member()]
     snapshot = await cog.sync(T0)
 
-    async def broken(content, **kwargs):
+    async def broken(content=None, **kwargs):
         raise discord.HTTPException(MagicMock(status=500), "down")
 
     channel.send = broken
@@ -766,7 +773,7 @@ async def test_progress_counts_only_above_the_first_seen_value(daily):
     registry.linked = [char()]
     registry.members = [member()]
     registry.progress = {
-        1: prog(ilvl=48, hk=90, rank=0, skills=[(197, "Tailoring", 140)])
+        1: prog(ilvl=48, hk=90, rank=0, skills=[(197, "Tailoring", 240)])
     }
     await cog.sync(T0)
     assert bot.champion.calls == []
@@ -776,20 +783,20 @@ async def test_progress_counts_only_above_the_first_seen_value(daily):
             ilvl=56,
             hk=520,
             rank=2,
-            skills=[(197, "Tailoring", 230), (185, "Cooking", 80)],
+            skills=[(197, "Tailoring", 300), (185, "Cooking", 300)],
         )
     }
     snapshot = await cog.sync(T0 + timedelta(hours=1))
     await cog.sync(T0 + timedelta(hours=2))  # nichts doppelt
-    # Itemlevel 50+55 = 4, Siege 100+500 = 9, Rang 1+2 = 6, Schneiderei 150+225 = 18.
-    # Kochen ist neu: nur Ausgangsstand.
-    assert sum(d for _, d, _ in bot.champion.calls) == 4 + 9 + 6 + 18
+    # Itemlevel 50+55 = 4, Rang 1+2 = 6, Schneiderei 300 = 25. Ehrenhafte
+    # Siege zählen nicht mehr (09.12.2026). Kochen ist neu: nur Ausgangsstand.
+    assert sum(d for _, d, _ in bot.champion.calls) == 4 + 6 + 25
 
     await cog.post_daily(snapshot, T0 + timedelta(hours=3))
     text = "\n".join(channel.sent)
-    assert "Schneiderei auf **225**" in text and "+18" in text
-    assert "**500**" in text and "Rang **2**" in text and "**55**" in text
-    assert "Kochkunst" not in text
+    assert "Schneiderei" in text and "+25" in text
+    assert "Rang 2" in text and "Itemlevel 55" in text
+    assert "Kochkunst" not in text and "Siege" not in text
 
 
 async def test_unknown_progress_is_not_zero(daily):
@@ -912,13 +919,26 @@ async def test_a_char_of_another_realm_with_a_members_id_is_not_that_member():
             4,
             "druid",
             "nekaron-deringorian",
+            None,
         ),
-        (CRIMSON, 148801818, "Narbash Maghrok", 22, 7, "hunter", "narbash-maghrok"),
+        (
+            CRIMSON,
+            148801818,
+            "Narbash Maghrok",
+            22,
+            7,
+            "hunter",
+            "narbash-maghrok",
+            None,
+        ),
     ]
 
     class Conn:
         def transaction(self, **kwargs):
             return Acquire(self)
+
+        async def fetchval(self, sql):
+            return 0  # Lotus Link noch ohne Rasse
 
         async def fetch(self, sql, *args):
             if "registry_api.characters" in sql:
