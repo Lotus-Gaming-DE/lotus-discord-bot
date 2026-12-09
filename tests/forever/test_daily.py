@@ -162,3 +162,40 @@ async def test_symbols_stay_away_when_discord_fails():
 def test_class_symbols_are_bundled(tmp_path):
     assert {"class_warrior", "class_druid"} <= set(bundled_images())
     assert bundled_images(tmp_path / "missing") == {}
+
+
+def test_several_pvp_ranks_since_yesterday_are_named():
+    events = [
+        event("pvprank", "Catori", 8, 6, eid=1),
+        event("pvprank", "Catori", 9, 12, eid=2),
+    ]
+    report = build_daily(GUILD, events, 1, 1, {}, {}, NOW)
+    text = "\n".join("\n".join(b) for b in pack(report))
+    assert "Rang 8 und 9" in text and "+18" in text
+
+
+def test_old_runs_without_name_are_split_by_player():
+    events = [
+        event("run", "", 1, 5, uid=1, eid=1),
+        event("run", "", 0, 3, uid=1, eid=2),
+        event("run", "", 0, 3, uid=2, eid=3),
+    ]
+    report = build_daily(
+        GUILD, events, 1, 1, {}, {}, NOW, run_names={1: "Tharok", 2: "Anita"}
+    )
+    text = "\n".join("\n".join(b) for b in pack(report))
+    assert "**Tharok** · 2 Runs, davon 1 geleitet · `+8 Punkte`" in text
+    assert "**Anita** · 1 Run · `+3 Punkte`" in text
+
+
+def test_main_char_is_the_highest_linked_char():
+    snapshot = Snapshot(
+        (
+            LinkedCharacter(1, 1001, ME, "Twink", 20, CRIMSON),
+            LinkedCharacter(2, 1002, ME, "Main", 58, CRIMSON),
+        ),
+        (GuildMember(CRIMSON, 1002, "Main", 60, 4),),
+        (),
+        frozenset({CRIMSON}),
+    )
+    assert forever.main_chars(snapshot) == {ME: "Main"}

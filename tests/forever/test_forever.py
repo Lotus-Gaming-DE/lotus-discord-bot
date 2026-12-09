@@ -795,7 +795,7 @@ async def test_progress_counts_only_above_the_first_seen_value(daily):
     await cog.post_daily(snapshot, T0 + timedelta(hours=3))
     text = "\n".join(channel.sent)
     assert "Schneiderei" in text and "+25" in text
-    assert "Rang 2" in text and "Itemlevel 55" in text
+    assert "Rang 1 und 2" in text and "Itemlevel 55" in text
     assert "Kochkunst" not in text and "Siege" not in text
 
 

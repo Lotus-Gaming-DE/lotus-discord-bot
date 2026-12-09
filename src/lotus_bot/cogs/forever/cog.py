@@ -912,10 +912,12 @@ class ForeverCog(ManagedTaskCog):
         local = now.astimezone(BERLIN)
         linked_ids = {c.blizzard_id for c in snapshot.linked}
         identities = identities_of(snapshot)
+        run_names = main_chars(snapshot)
         logger.info(
-            "[ForeverCog] Fortschritt: %d Chars, %d mit Berufen.",
+            "[ForeverCog] Fortschritt: %d Chars, %d mit Berufen, %d mit Geschlecht.",
             len(snapshot.progress),
             sum(1 for p in snapshot.progress.values() if p.professions),
+            sum(1 for p in snapshot.progress.values() if p.gender),
         )
         posted = 0
         for guild in GUILDS:
@@ -929,6 +931,7 @@ class ForeverCog(ManagedTaskCog):
                 identities.get(guild.slug, {}),
                 self.emojis,
                 local,
+                run_names,
             )
             if report is None:
                 if events:  # nur Ereignisse, die nicht mehr gezeigt werden
@@ -1089,6 +1092,17 @@ def identities_of(snapshot: Snapshot) -> dict[str, dict[str, Identity]]:
             m.class_key, m.race_id or race, gender
         )
     return by_guild
+
+
+def main_chars(snapshot: Snapshot) -> dict[int, str]:
+    """Höchster verbundener Char je Discord-Nutzer (für die Runs im Bericht)."""
+    level_of = {m.blizzard_id: m.level for m in snapshot.members}
+    best: dict[int, tuple[int, str]] = {}
+    for c in snapshot.linked:
+        level = max(c.level, level_of.get(c.blizzard_id, 0))
+        if level > best.get(c.discord_user_id, (-1, ""))[0]:
+            best[c.discord_user_id] = (level, c.name)
+    return {uid: name for uid, (_, name) in best.items()}
 
 
 def daily_views(report: DailyReport) -> list[discord.ui.LayoutView]:
