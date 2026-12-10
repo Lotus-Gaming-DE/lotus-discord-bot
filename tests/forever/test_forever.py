@@ -920,6 +920,8 @@ async def test_a_char_of_another_realm_with_a_members_id_is_not_that_member():
             "druid",
             "nekaron-deringorian",
             None,
+            None,
+            None,
         ),
         (
             CRIMSON,
@@ -929,6 +931,8 @@ async def test_a_char_of_another_realm_with_a_members_id_is_not_that_member():
             7,
             "hunter",
             "narbash-maghrok",
+            None,
+            None,
             None,
         ),
     ]

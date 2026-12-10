@@ -65,7 +65,7 @@ from .logic import (
     role_holders,
     roster_is_plausible,
 )
-from .daily import DailyReport, Identity, build_daily, pack
+from .daily import RACE_KEYS, DailyReport, Identity, build_daily, pack
 from .icons import bundled_images, sync_emojis
 from .registry import (
     GuildMember,
@@ -919,6 +919,13 @@ class ForeverCog(ManagedTaskCog):
             sum(1 for p in snapshot.progress.values() if p.professions),
             sum(1 for p in snapshot.progress.values() if p.gender),
         )
+        known = [w for g in identities.values() for w in g.values()]
+        logger.info(
+            "[ForeverCog] Symbole: %d Mitglieder, %d mit Rasse, %d mit Geschlecht.",
+            len(known),
+            sum(1 for w in known if w.race),
+            sum(1 for w in known if w.gender),
+        )
         posted = 0
         for guild in GUILDS:
             events = await self.store.pending_events(guild.slug)
@@ -1087,9 +1094,12 @@ def identities_of(snapshot: Snapshot) -> dict[str, dict[str, Identity]]:
             profile[char.blizzard_id] = (progress.race_id, progress.gender)
     by_guild: dict[str, dict[str, Identity]] = {}
     for m in snapshot.members:
-        race, gender = profile.get(m.blizzard_id, (None, None))
+        race_id, gender = profile.get(m.blizzard_id, (None, None))
+        # Der Rassenname aus dem Profil zuerst: Forever-Rassen-IDs passten
+        # nicht bei allen Chars (10.12.2026).
+        race = m.race or RACE_KEYS.get(m.race_id) or RACE_KEYS.get(race_id)
         by_guild.setdefault(m.guild_slug, {})[m.name.casefold()] = Identity(
-            m.class_key, m.race_id or race, gender
+            m.class_key, race, m.gender or gender
         )
     return by_guild
 

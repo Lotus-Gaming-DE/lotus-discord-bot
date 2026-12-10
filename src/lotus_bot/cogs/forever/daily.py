@@ -82,7 +82,7 @@ class Identity:
     """Woran man einen Char erkennt. ``None`` heißt unbekannt."""
 
     class_key: str | None = None
-    race_id: int | None = None
+    race: str | None = None  # "tauren", "nightelf" ... (RACE_NAMES_DE)
     gender: str | None = None
 
 
@@ -109,7 +109,7 @@ def badge(who: Identity | None, emojis: dict[str, str]) -> tuple[str, str]:
     who = who or Identity()
     icons: list[str] = []
     words: list[str] = []
-    race = RACE_KEYS.get(who.race_id) if who.race_id is not None else None
+    race = who.race if who.race in RACE_NAMES_DE else None
     if race and who.gender in GENDER_SIGNS:
         icon = emojis.get(f"race_{race}_{who.gender}")
         if icon:
@@ -296,7 +296,9 @@ def _best(
 
 
 def pack(report: DailyReport, limit: int = TEXT_LIMIT) -> list[list[str]]:
-    """Textblöcke je Nachricht. Ein langer Abschnitt geht in der nächsten weiter."""
+    """Textblöcke je Nachricht. Ein Abschnitt, der nicht mehr in die Nachricht
+    passt, beginnt die nächste. Nur einer, der allein zu lang ist, wird geteilt
+    und geht mit "(Fortsetzung)" weiter."""
     messages: list[list[str]] = [[report.header]]
     size = len(report.header)
 
@@ -310,6 +312,10 @@ def pack(report: DailyReport, limit: int = TEXT_LIMIT) -> list[list[str]]:
 
     for section in report.sections:
         title = f"### {section.title}"
+        whole = "\n".join([title, *section.lines])
+        if size + len(whole) <= limit or len(whole) <= limit:
+            add(whole)
+            continue
         block: list[str] = [title]
         for line in section.lines:
             candidate = "\n".join(block + [line])

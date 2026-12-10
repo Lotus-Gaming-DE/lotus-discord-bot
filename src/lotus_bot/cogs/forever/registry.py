@@ -42,6 +42,9 @@ class GuildMember:
     rank: int
     class_key: str | None = None
     race_id: int | None = None
+    # Aus dem Charakterprofil (lotus-link 0024): "tauren", "female" ...
+    race: str | None = None
+    gender: str | None = None
 
 
 @dataclass(frozen=True)
@@ -103,7 +106,7 @@ SELECT c.id, c.blizzard_character_id, p.discord_user_id, c.name, c.level, g.slug
 
 MEMBERS_SQL = """
 SELECT g.slug, m.blizzard_character_id, m.name, m.level, m.rank, m.class_key,
-       m.slug, {race}
+       m.slug, {race}, {looks}
   FROM registry_api.guild_members m
   JOIN registry_api.guilds g ON g.id = m.guild_id
  WHERE g.region = 'eu' AND g.slug = ANY($1::text[])
@@ -126,6 +129,14 @@ RACE_SQL = """
 SELECT count(*) FROM information_schema.columns
  WHERE table_schema = 'registry_api' AND table_name = 'guild_members'
    AND column_name = 'race_id'
+"""
+
+# Rasse (als Name) und Geschlecht aller Mitglieder kamen mit lotus-link
+# Migration 0024 (10.12.2026).
+LOOKS_SQL = """
+SELECT count(*) FROM information_schema.columns
+ WHERE table_schema = 'registry_api' AND table_name = 'guild_members'
+   AND column_name = 'gender'
 """
 
 # Billiger Fingerabdruck der verbundenen Chars: ändert sich, sobald jemand
@@ -167,10 +178,14 @@ class PgRegistry:
         pool = await self._get_pool()
         async with pool.acquire() as conn:
             has_race = bool(await conn.fetchval(RACE_SQL))
+            has_looks = bool(await conn.fetchval(LOOKS_SQL))
             async with conn.transaction(readonly=True, isolation="repeatable_read"):
                 linked = await conn.fetch(LINKED_SQL)
                 members = await conn.fetch(
-                    MEMBERS_SQL.format(race="m.race_id" if has_race else "NULL"),
+                    MEMBERS_SQL.format(
+                        race="m.race_id" if has_race else "NULL",
+                        looks="m.race, m.gender" if has_looks else "NULL, NULL",
+                    ),
                     guild_slugs,
                 )
                 loaded = await conn.fetch(ROSTERS_SQL, guild_slugs)
@@ -187,7 +202,7 @@ class PgRegistry:
                 for r, i in zip(linked, linked_ids)
             ),
             members=tuple(
-                GuildMember(r[0], i, r[2], r[3], r[4], r[5], r[7])
+                GuildMember(r[0], i, r[2], r[3], r[4], r[5], r[7], r[8], r[9])
                 for r, i in zip(members, member_ids)
             ),
             runs=tuple(
