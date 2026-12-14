@@ -65,7 +65,7 @@ from .logic import (
     role_holders,
     roster_is_plausible,
 )
-from .daily import DailyReport, Identity, build_daily, pack
+from .daily import RACE_KEYS, DailyReport, Identity, build_daily, pack
 from .icons import bundled_images, sync_emojis
 from .registry import (
     GuildMember,
@@ -912,10 +912,19 @@ class ForeverCog(ManagedTaskCog):
         local = now.astimezone(BERLIN)
         linked_ids = {c.blizzard_id for c in snapshot.linked}
         identities = identities_of(snapshot)
+        run_names = main_chars(snapshot)
         logger.info(
-            "[ForeverCog] Fortschritt: %d Chars, %d mit Berufen.",
+            "[ForeverCog] Fortschritt: %d Chars, %d mit Berufen, %d mit Geschlecht.",
             len(snapshot.progress),
             sum(1 for p in snapshot.progress.values() if p.professions),
+            sum(1 for p in snapshot.progress.values() if p.gender),
+        )
+        known = [w for g in identities.values() for w in g.values()]
+        logger.info(
+            "[ForeverCog] Symbole: %d Mitglieder, %d mit Rasse, %d mit Geschlecht.",
+            len(known),
+            sum(1 for w in known if w.race),
+            sum(1 for w in known if w.gender),
         )
         posted = 0
         for guild in GUILDS:
@@ -929,6 +938,7 @@ class ForeverCog(ManagedTaskCog):
                 identities.get(guild.slug, {}),
                 self.emojis,
                 local,
+                run_names,
             )
             if report is None:
                 if events:  # nur Ereignisse, die nicht mehr gezeigt werden
@@ -1084,11 +1094,25 @@ def identities_of(snapshot: Snapshot) -> dict[str, dict[str, Identity]]:
             profile[char.blizzard_id] = (progress.race_id, progress.gender)
     by_guild: dict[str, dict[str, Identity]] = {}
     for m in snapshot.members:
-        race, gender = profile.get(m.blizzard_id, (None, None))
+        race_id, gender = profile.get(m.blizzard_id, (None, None))
+        # Der Rassenname aus dem Profil zuerst: Forever-Rassen-IDs passten
+        # nicht bei allen Chars (10.12.2026).
+        race = m.race or RACE_KEYS.get(m.race_id) or RACE_KEYS.get(race_id)
         by_guild.setdefault(m.guild_slug, {})[m.name.casefold()] = Identity(
-            m.class_key, m.race_id or race, gender
+            m.class_key, race, m.gender or gender
         )
     return by_guild
+
+
+def main_chars(snapshot: Snapshot) -> dict[int, str]:
+    """Höchster verbundener Char je Discord-Nutzer (für die Runs im Bericht)."""
+    level_of = {m.blizzard_id: m.level for m in snapshot.members}
+    best: dict[int, tuple[int, str]] = {}
+    for c in snapshot.linked:
+        level = max(c.level, level_of.get(c.blizzard_id, 0))
+        if level > best.get(c.discord_user_id, (-1, ""))[0]:
+            best[c.discord_user_id] = (level, c.name)
+    return {uid: name for uid, (_, name) in best.items()}
 
 
 def daily_views(report: DailyReport) -> list[discord.ui.LayoutView]:

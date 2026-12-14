@@ -4,9 +4,16 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import discord
+import pytest
 
 from lotus_bot.cogs.forever import cog as forever
-from lotus_bot.cogs.forever.daily import Identity, badge, build_daily, pack
+from lotus_bot.cogs.forever.daily import (
+    RACE_NAMES_DE,
+    Identity,
+    badge,
+    build_daily,
+    pack,
+)
 from lotus_bot.cogs.forever.icons import bundled_images, sync_emojis
 from lotus_bot.cogs.forever.logic import GUILDS_BY_SLUG
 from lotus_bot.cogs.forever.registry import (
@@ -34,13 +41,13 @@ def event(kind, name, value=0, points=0, detail="", uid=ME, eid=1):
 
 
 def test_symbols_show_class_race_and_gender():
-    who = Identity("warrior", 2, "female")
+    who = Identity("warrior", "orc", "female")
     assert badge(who, EMOJIS) == ("<:class_warrior:1><:race_orc_female:2>", "")
 
 
 def test_missing_symbols_fall_back_to_words():
-    assert badge(Identity("mage", 2, "male"), EMOJIS) == ("", "Orc ♂ Magier")
-    assert badge(Identity(None, 8, None), {}) == ("", "Troll")
+    assert badge(Identity("mage", "orc", "male"), EMOJIS) == ("", "Orc ♂ Magier")
+    assert badge(Identity(None, "troll", None), {}) == ("", "Troll")
     assert badge(Identity(None, None, "female"), {}) == ("", "♀")
     assert badge(None, {}) == ("", "")
 
@@ -77,6 +84,48 @@ def test_long_reports_go_on_in_the_next_message():
     assert "(Fortsetzung)" in text and messages[-1][-1] == report.footer
 
 
+@pytest.mark.parametrize("race", sorted(RACE_NAMES_DE))
+@pytest.mark.parametrize("gender", ["male", "female"])
+def test_every_race_and_gender_has_its_portrait(race, gender):
+    key = f"race_{race}_{gender}"
+    assert key in set(bundled_images())
+    icons_, words = badge(Identity("druid", race, gender), {key: "<:r:1>"})
+    assert icons_ == "<:r:1>" and "♀" not in words and "♂" not in words
+
+
+def test_members_get_race_and_gender_from_their_profile_name():
+    snapshot = Snapshot(
+        (),
+        (
+            # Forever-ID passte nicht, der Rassenname aus dem Profil zählt.
+            GuildMember(
+                CRIMSON, 1001, "Nywera", 60, 4, "druid", 99, "tauren", "female"
+            ),
+            GuildMember(CRIMSON, 1002, "Bolzen", 57, 6, "rogue", None, "orc", "male"),
+            GuildMember(CRIMSON, 1003, "Alt", 57, 6, "rogue", 8),
+        ),
+        (),
+        frozenset({CRIMSON}),
+        {},
+    )
+    found = forever.identities_of(snapshot)[CRIMSON]
+    assert found["nywera"] == Identity("druid", "tauren", "female")
+    assert found["bolzen"] == Identity("rogue", "orc", "male")
+    assert found["alt"] == Identity("rogue", "troll", None)
+
+
+def test_a_section_that_fits_moves_whole_to_the_next_message():
+    events = [event("joined", f"Char{i:03}", 10, eid=i) for i in range(30)]
+    events += [event("level", f"Max{i}", 60, 50, eid=100 + i) for i in range(3)]
+    report = build_daily(GUILD, events, 30, 0, {}, EMOJIS, NOW)
+    first = sum(len(b) for b in pack(report, limit=100000)[0][:2])
+    messages = pack(report, limit=first + 40)
+    text = "\n".join("\n".join(blocks) for blocks in messages)
+    assert "(Fortsetzung)" not in text
+    assert sum("Max" in b for b in messages[1]) == 1  # Abschnitt komplett
+    assert all("Max" not in b for b in messages[0])
+
+
 def test_identities_take_gender_from_the_linked_profile():
     snapshot = Snapshot(
         (LinkedCharacter(1, 1001, ME, "Grimma", 60, CRIMSON),),
@@ -89,8 +138,8 @@ def test_identities_take_gender_from_the_linked_profile():
         {1: Progress(race_id=2, gender="female")},
     )
     found = forever.identities_of(snapshot)[CRIMSON]
-    assert found["grimma"] == Identity("warrior", 2, "female")
-    assert found["neu"] == Identity("mage", 5, None)
+    assert found["grimma"] == Identity("warrior", "orc", "female")
+    assert found["neu"] == Identity("mage", "undead", None)
 
 
 def test_the_report_is_a_coloured_box():
@@ -162,3 +211,40 @@ async def test_symbols_stay_away_when_discord_fails():
 def test_class_symbols_are_bundled(tmp_path):
     assert {"class_warrior", "class_druid"} <= set(bundled_images())
     assert bundled_images(tmp_path / "missing") == {}
+
+
+def test_several_pvp_ranks_since_yesterday_are_named():
+    events = [
+        event("pvprank", "Catori", 8, 6, eid=1),
+        event("pvprank", "Catori", 9, 12, eid=2),
+    ]
+    report = build_daily(GUILD, events, 1, 1, {}, {}, NOW)
+    text = "\n".join("\n".join(b) for b in pack(report))
+    assert "Rang 8 und 9" in text and "+18" in text
+
+
+def test_old_runs_without_name_are_split_by_player():
+    events = [
+        event("run", "", 1, 5, uid=1, eid=1),
+        event("run", "", 0, 3, uid=1, eid=2),
+        event("run", "", 0, 3, uid=2, eid=3),
+    ]
+    report = build_daily(
+        GUILD, events, 1, 1, {}, {}, NOW, run_names={1: "Tharok", 2: "Anita"}
+    )
+    text = "\n".join("\n".join(b) for b in pack(report))
+    assert "**Tharok** · 2 Runs, davon 1 geleitet · `+8 Punkte`" in text
+    assert "**Anita** · 1 Run · `+3 Punkte`" in text
+
+
+def test_main_char_is_the_highest_linked_char():
+    snapshot = Snapshot(
+        (
+            LinkedCharacter(1, 1001, ME, "Twink", 20, CRIMSON),
+            LinkedCharacter(2, 1002, ME, "Main", 58, CRIMSON),
+        ),
+        (GuildMember(CRIMSON, 1002, "Main", 60, 4),),
+        (),
+        frozenset({CRIMSON}),
+    )
+    assert forever.main_chars(snapshot) == {ME: "Main"}

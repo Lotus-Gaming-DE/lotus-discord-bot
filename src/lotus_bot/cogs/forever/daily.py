@@ -82,7 +82,7 @@ class Identity:
     """Woran man einen Char erkennt. ``None`` heißt unbekannt."""
 
     class_key: str | None = None
-    race_id: int | None = None
+    race: str | None = None  # "tauren", "nightelf" ... (RACE_NAMES_DE)
     gender: str | None = None
 
 
@@ -109,7 +109,7 @@ def badge(who: Identity | None, emojis: dict[str, str]) -> tuple[str, str]:
     who = who or Identity()
     icons: list[str] = []
     words: list[str] = []
-    race = RACE_KEYS.get(who.race_id) if who.race_id is not None else None
+    race = who.race if who.race in RACE_NAMES_DE else None
     if race and who.gender in GENDER_SIGNS:
         icon = emojis.get(f"race_{race}_{who.gender}")
         if icon:
@@ -155,8 +155,10 @@ def build_daily(
     identities: dict[str, Identity],
     emojis: dict[str, str],
     now: datetime,
+    run_names: dict[int, str] | None = None,
 ) -> DailyReport | None:
-    """``identities`` nach Charname (klein). Ohne Ereignis kein Bericht."""
+    """``identities`` nach Charname (klein), ``run_names`` der Char, unter dem
+    die Runs eines Spielers stehen. Ohne Ereignis kein Bericht."""
     if not events:
         return None
 
@@ -196,7 +198,7 @@ def build_daily(
         sections.append(
             Section(
                 f"🏆 Stufe {top} erreicht",
-                [f"{label(name)}{plus(pts)}" for name, _, _, pts in level],
+                [f"{label(name)}{plus(pts)}" for name, _, _, pts, _ in level],
             )
         )
 
@@ -208,7 +210,7 @@ def build_daily(
                 f"⚒️ Beruf gemeistert ({master})",
                 [
                     f"{label(name)} · {detail}{plus(pts)}"
-                    for name, detail, _, pts in skill
+                    for name, detail, _, pts, _ in skill
                 ],
             )
         )
@@ -219,8 +221,8 @@ def build_daily(
             Section(
                 "🎖️ Neuer PvP-Rang",
                 [
-                    f"{label(name)} · Rang {value}{plus(pts)}"
-                    for name, _, value, pts in rank
+                    f"{label(name)} · {rank_steps(values)}{plus(pts)}"
+                    for name, _, _, pts, values in rank
                 ],
             )
         )
@@ -232,25 +234,29 @@ def build_daily(
                 "🛡️ Ausrüstung",
                 [
                     f"{label(name)} · Itemlevel {value}{plus(pts)}"
-                    for name, _, value, pts in ilvl
+                    for name, _, value, pts, _ in ilvl
                 ],
             )
         )
 
-    runs: dict[str, list] = {}
+    # Je Spieler, nicht je Name: Runs von vor dem 09.12. haben keinen Namen.
+    names = run_names or {}
+    runs: dict[int | None, list] = {}
     for e in events:
         if e.kind == "run":
-            runs.setdefault(e.name or "", []).append(e)
+            runs.setdefault(e.discord_user_id, []).append(e)
     if runs:
+        rows = []
+        for uid, group in runs.items():
+            name = names.get(uid) or next((e.name for e in group if e.name), "")
+            rows.append((name, group))
         lines = []
-        for name, group in sorted(
-            runs.items(), key=lambda item: (-len(item[1]), item[0])
-        ):
+        for name, group in sorted(rows, key=lambda r: (-len(r[1]), r[0].casefold())):
             led = sum(1 for e in group if e.value)
             count = "1 Run" if len(group) == 1 else f"{len(group)} Runs"
             if led:
                 count += f", davon {led} geleitet"
-            who = label(name) if name else "**Ohne Char**"
+            who = label(name) if name else "**Unbekannter Char**"
             lines.append(f"{who} · {count}{plus(sum(e.points for e in group))}")
         sections.append(Section("⚔️ Dungeon-Runs mit Lotus Link", lines))
 
@@ -259,16 +265,30 @@ def build_daily(
     return DailyReport(guild, header, sections)
 
 
+def rank_steps(values: list[int]) -> str:
+    """``Rang 9`` oder bei mehreren Rängen seit gestern ``Rang 8 und 9``."""
+    if len(values) == 1:
+        return f"Rang {values[0]}"
+    return "Rang " + ", ".join(map(str, values[:-1])) + f" und {values[-1]}"
+
+
 def _best(
     events: list, kind: str, keep=lambda e: True
-) -> list[tuple[str, str, int, int]]:
-    """Eine Zeile je Char und Wert: höchster Stand, Punkte zusammengezählt."""
+) -> list[tuple[str, str, int, int, list[int]]]:
+    """Eine Zeile je Char und Wert: höchster Stand, Punkte zusammengezählt,
+    dazu alle erreichten Stufen (aufsteigend)."""
     grouped: dict[tuple[str, str], list] = {}
     for e in events:
         if e.kind == kind and keep(e):
             grouped.setdefault((e.name, e.detail), []).append(e)
     rows = [
-        (name, detail, max(x.value for x in group), sum(x.points for x in group))
+        (
+            name,
+            detail,
+            max(x.value for x in group),
+            sum(x.points for x in group),
+            sorted({x.value for x in group}),
+        )
         for (name, detail), group in grouped.items()
     ]
     rows.sort(key=lambda row: (-row[2], row[0].casefold()))
@@ -276,7 +296,9 @@ def _best(
 
 
 def pack(report: DailyReport, limit: int = TEXT_LIMIT) -> list[list[str]]:
-    """Textblöcke je Nachricht. Ein langer Abschnitt geht in der nächsten weiter."""
+    """Textblöcke je Nachricht. Ein Abschnitt, der nicht mehr in die Nachricht
+    passt, beginnt die nächste. Nur einer, der allein zu lang ist, wird geteilt
+    und geht mit "(Fortsetzung)" weiter."""
     messages: list[list[str]] = [[report.header]]
     size = len(report.header)
 
@@ -290,6 +312,10 @@ def pack(report: DailyReport, limit: int = TEXT_LIMIT) -> list[list[str]]:
 
     for section in report.sections:
         title = f"### {section.title}"
+        whole = "\n".join([title, *section.lines])
+        if size + len(whole) <= limit or len(whole) <= limit:
+            add(whole)
+            continue
         block: list[str] = [title]
         for line in section.lines:
             candidate = "\n".join(block + [line])
