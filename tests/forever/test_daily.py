@@ -46,7 +46,7 @@ def test_symbols_show_class_race_and_gender():
 
 
 def test_missing_symbols_fall_back_to_words():
-    assert badge(Identity("mage", "orc", "male"), EMOJIS) == ("", "Orc ♂ Magier")
+    assert badge(Identity("mage", "orc", "male"), EMOJIS) == ("", "Orc Magier")
     assert badge(Identity(None, "troll", None), {}) == ("", "Troll")
     assert badge(Identity(None, None, "female"), {}) == ("", "♀")
     assert badge(None, {}) == ("", "")
@@ -91,6 +91,34 @@ def test_every_race_and_gender_has_its_portrait(race, gender):
     assert key in set(bundled_images())
     icons_, words = badge(Identity("druid", race, gender), {key: "<:r:1>"})
     assert icons_ == "<:r:1>" and "♀" not in words and "♂" not in words
+
+
+def test_without_a_known_gender_the_male_portrait_is_shown():
+    # Chars unter Level 10 haben kein Profil, nur die Rasse aus der Gildenliste.
+    emojis = {**EMOJIS, "race_orc_male": "<:race_orc_male:3>"}
+    assert badge(Identity("warrior", "orc", None), emojis) == (
+        "<:class_warrior:1><:race_orc_male:3>",
+        "",
+    )
+
+
+def test_skyborne_is_race_96():
+    snapshot = Snapshot(
+        (),
+        (GuildMember(CRIMSON, 1001, "Baum", 30, 4, "druid", 96, None, "male"),),
+        (),
+        frozenset({CRIMSON}),
+        {},
+    )
+    found = forever.identities_of(snapshot)[CRIMSON]
+    assert found["baum"] == Identity("druid", "skyborne", "male")
+
+
+def test_who_left_before_the_report_is_not_welcomed():
+    events = [event("joined", "Bleibt", 30, eid=1), event("joined", "Weg", 53, eid=2)]
+    report = build_daily(GUILD, events, 2, 0, {"bleibt": Identity("mage")}, EMOJIS, NOW)
+    text = "\n".join("\n".join(b) for b in pack(report))
+    assert "Bleibt" in text and "Weg" not in text
 
 
 def test_members_get_race_and_gender_from_their_profile_name():

@@ -23,6 +23,8 @@ RACE_KEYS = {
     6: "tauren",
     7: "gnome",
     8: "troll",
+    # Himmelsgeborene (Skyborne), neu in Forever, Horde und Allianz (21.12.2026).
+    96: "skyborne",
 }
 RACE_NAMES_DE = {
     "human": "Mensch",
@@ -33,6 +35,7 @@ RACE_NAMES_DE = {
     "tauren": "Tauren",
     "gnome": "Gnom",
     "troll": "Troll",
+    "skyborne": "Himmelsgeborene",
 }
 GENDER_SIGNS = {"male": "♂", "female": "♀"}
 CLASS_NAMES_DE = {
@@ -110,14 +113,15 @@ def badge(who: Identity | None, emojis: dict[str, str]) -> tuple[str, str]:
     icons: list[str] = []
     words: list[str] = []
     race = who.race if who.race in RACE_NAMES_DE else None
-    if race and who.gender in GENDER_SIGNS:
-        icon = emojis.get(f"race_{race}_{who.gender}")
+    if race:
+        # Ohne bekanntes Geschlecht (Chars unter Level 10 haben kein Profil)
+        # das männliche Bild, Gerrit 21.12.2026.
+        gender = who.gender if who.gender in GENDER_SIGNS else "male"
+        icon = emojis.get(f"race_{race}_{gender}")
         if icon:
             icons.append(icon)
         else:
-            words.append(f"{RACE_NAMES_DE[race]} {GENDER_SIGNS[who.gender]}")
-    elif race:
-        words.append(RACE_NAMES_DE[race])
+            words.append(RACE_NAMES_DE[race])
     elif who.gender in GENDER_SIGNS:
         words.append(GENDER_SIGNS[who.gender])
     if who.class_key:
@@ -172,8 +176,14 @@ def build_daily(
     header = f"## {guild.icon} {guild.name} · Tagesbericht\n-# " + " · ".join(stats)
     sections: list[Section] = []
 
+    # Wer bis zum Bericht schon wieder raus ist, steht nicht im Willkommen.
     joined = sorted(
-        (e for e in events if e.kind == "joined"),
+        (
+            e
+            for e in events
+            if e.kind == "joined"
+            and (not identities or e.name.casefold() in identities)
+        ),
         key=lambda e: (-e.value, e.name.casefold()),
     )
     if joined:
