@@ -1,4 +1,4 @@
-"""The how-to posts in the dungeons and market forums are switched off."""
+"""The how-to post in the market forum is switched off."""
 
 from unittest.mock import AsyncMock, MagicMock
 
@@ -6,9 +6,6 @@ import discord
 import pytest
 import pytest_asyncio
 
-from lotus_bot import log_setup
-from lotus_bot.cogs.wow import cog as wow_cog_mod
-from lotus_bot.cogs.wow.data import WoWData
 from lotus_bot.cogs.wow.marketplace_cog import MarketplaceCog
 from lotus_bot.cogs.wow.marketplace_data import MarketplaceData
 
@@ -52,14 +49,6 @@ def _thread(parent_id):
     return thread
 
 
-async def _wow_cog(tmp_path, patch_logged_task, thread):
-    patch_logged_task(wow_cog_mod, log_setup)
-    cog = wow_cog_mod.WoWCog(_Bot(thread))
-    cog.data = WoWData(str(tmp_path / "wow.db"))
-    _OPEN.append(cog.data)
-    return cog
-
-
 async def _market_cog(tmp_path, thread):
     cog = MarketplaceCog(_Bot(thread))
     for task in list(cog.tasks):  # the startup publish must not race the test
@@ -67,40 +56,6 @@ async def _market_cog(tmp_path, thread):
     cog.data = MarketplaceData(str(tmp_path / "marketplace.db"))
     _OPEN.append(cog.data)
     return cog
-
-
-async def test_dungeons_guide_is_deleted_and_forgotten(tmp_path, patch_logged_task):
-    thread = _thread(wow_cog_mod.DUNGEONS_FORUM_CHANNEL_ID)
-    cog = await _wow_cog(tmp_path, patch_logged_task, thread)
-    await cog.data.set_setting("dungeons_guide_thread_id", "42")
-
-    await cog.publish_dungeons_guide()
-
-    thread.delete.assert_awaited_once()
-    assert await cog.data.get_setting("dungeons_guide_thread_id") == ""
-
-
-async def test_dungeons_guide_never_deletes_a_thread_of_another_channel(
-    tmp_path, patch_logged_task
-):
-    thread = _thread(parent_id=1)  # not the dungeons forum
-    cog = await _wow_cog(tmp_path, patch_logged_task, thread)
-    await cog.data.set_setting("dungeons_guide_thread_id", "42")
-
-    await cog.publish_dungeons_guide()
-
-    thread.delete.assert_not_awaited()
-
-
-async def test_dungeons_guide_without_stored_post_does_nothing(
-    tmp_path, patch_logged_task
-):
-    thread = _thread(wow_cog_mod.DUNGEONS_FORUM_CHANNEL_ID)
-    cog = await _wow_cog(tmp_path, patch_logged_task, thread)
-
-    await cog.publish_dungeons_guide()
-
-    thread.delete.assert_not_awaited()
 
 
 async def test_market_hub_is_deleted_and_forgotten(tmp_path):

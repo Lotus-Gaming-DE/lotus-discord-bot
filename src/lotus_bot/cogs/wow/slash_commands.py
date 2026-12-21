@@ -207,36 +207,6 @@ async def setup(interaction: discord.Interaction, channel: discord.TextChannel):
 
 
 @wow_group.command(
-    name="dungeons-guide",
-    description="Veröffentlicht/aktualisiert die Dungeon-Run-Anleitung (nur Mods)",
-)
-@moderator_only()
-@app_commands.default_permissions(manage_guild=True)
-async def dungeons_guide(interaction: discord.Interaction):
-    logger.info(f"/wow dungeons-guide by {interaction.user}")
-    cog: WoWCog | None = interaction.client.get_cog("WoWCog")
-    if cog is None:
-        await interaction.response.send_message(
-            "❌ WoW-System nicht verfügbar.", ephemeral=True
-        )
-        return
-    await interaction.response.defer(ephemeral=True, thinking=True)
-    try:
-        await cog.publish_dungeons_guide()
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.error(
-            "[WoWCommands] Dungeons-Anleitung-Publish fehlgeschlagen: %s",
-            exc,
-            exc_info=True,
-        )
-        await interaction.followup.send("❌ Veröffentlichen fehlgeschlagen.")
-        return
-    await interaction.followup.send(
-        "✅ Dungeon-Run-Anleitung veröffentlicht/aktualisiert."
-    )
-
-
-@wow_group.command(
     name="doctor", description="Prüft, ob der Bot überall die nötigen Rechte hat"
 )
 @moderator_only()

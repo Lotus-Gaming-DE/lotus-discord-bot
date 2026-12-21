@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING
 
 from lotus_bot.cogs.community.cog import PANEL_CHANNEL_ID as COMMUNITY_PANEL_CHANNEL_ID
 
-from .cog import DEFAULT_PANEL_CHANNEL_ID, DUNGEONS_FORUM_CHANNEL_ID, GUILD_ROLE_ID
+from .cog import DEFAULT_PANEL_CHANNEL_ID, GUILD_ROLE_ID
 from .duo_cog import DUO_FORUM_CHANNEL_ID
 from .marketplace_cog import MARKETPLACE_FORUM_CHANNEL_ID
 
@@ -161,9 +161,6 @@ async def channel_requirements(wow: "WoWCog") -> list[ChannelRequirement]:
             "Daily-Digest", await wow.get_announcement_channel_id(), TEXT_CHANNEL
         ),
         ChannelRequirement("WoW-Panel", DEFAULT_PANEL_CHANNEL_ID, TEXT_CHANNEL),
-        ChannelRequirement(
-            "Dungeon-Guide (Forum)", DUNGEONS_FORUM_CHANNEL_ID, FORUM_CHANNEL
-        ),
         ChannelRequirement("WoW-Duo (Forum)", DUO_FORUM_CHANNEL_ID, FORUM_CHANNEL),
         ChannelRequirement(
             "Marktplatz (Forum)", MARKETPLACE_FORUM_CHANNEL_ID, FORUM_CHANNEL

@@ -1,7 +1,7 @@
 import base64
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 import discord
@@ -89,39 +89,6 @@ class DummyBot:
 
     def get_cog(self, name):
         return None
-
-
-class DungeonsBot(DummyBot):
-    """Bot whose get_channel() serves the dungeons forum, and (once a guide
-    thread exists) that thread too — mirrors how publish_dungeons_guide looks
-    both up via plain bot.get_channel()."""
-
-    def __init__(self, forum=None, thread=None):
-        super().__init__()
-        self.forum = forum
-        self.thread = thread
-        self.fetch_channel = AsyncMock(return_value=None)
-
-    def get_channel(self, channel_id):
-        if channel_id == wow_cog_mod.DUNGEONS_FORUM_CHANNEL_ID:
-            return self.forum
-        if self.thread is not None and channel_id == self.thread.id:
-            return self.thread
-        return None
-
-
-def make_dungeons_forum(created_thread_id=4242):
-    """A ForumChannel fake whose create_thread() returns a Thread fake that
-    supports get_partial_message(...).edit(...) and edit(pinned=True)."""
-    forum = MagicMock(spec=discord.ForumChannel)
-    thread = MagicMock(spec=discord.Thread)
-    thread.id = created_thread_id
-    thread.edit = AsyncMock()
-    partial_message = MagicMock()
-    partial_message.edit = AsyncMock()
-    thread.get_partial_message = MagicMock(return_value=partial_message)
-    forum.create_thread = AsyncMock(return_value=SimpleNamespace(thread=thread))
-    return forum, thread
 
 
 class DummyChampionCog:
@@ -399,48 +366,6 @@ async def test_panel_publish_updates_existing_message(tmp_path, patch_logged_tas
     # LayoutView; that's how Discord lets us upgrade a classic message.
     assert existing.edits[0]["content"] is None
     assert isinstance(existing.edits[0]["view"], wow_cog_mod.WoWPanelLayoutView)
-
-
-@pytest.mark.asyncio
-async def test_publish_dungeons_guide_creates_new_pinned_thread(
-    tmp_path, patch_logged_task, monkeypatch
-):
-    monkeypatch.setattr(wow_cog_mod, "DUNGEONS_GUIDE_ENABLED", True)
-    forum, thread = make_dungeons_forum(created_thread_id=4242)
-    patch_logged_task(wow_cog_mod, log_setup)
-    cog = WoWCog(DungeonsBot(forum=forum))
-    cog.data = WoWData(str(tmp_path / "wow.db"))
-    CREATED_COGS.append(cog)
-
-    await cog.publish_dungeons_guide()
-
-    forum.create_thread.assert_awaited_once()
-    _, kwargs = forum.create_thread.await_args
-    assert kwargs["content"] == wow_cog_mod.DUNGEONS_GUIDE_TEXT
-    assert await cog.data.get_setting("dungeons_guide_thread_id") == "4242"
-    thread.edit.assert_awaited_once_with(pinned=True)
-
-
-@pytest.mark.asyncio
-async def test_publish_dungeons_guide_edits_existing_thread(
-    tmp_path, patch_logged_task, monkeypatch
-):
-    monkeypatch.setattr(wow_cog_mod, "DUNGEONS_GUIDE_ENABLED", True)
-    forum, thread = make_dungeons_forum(created_thread_id=5555)
-    patch_logged_task(wow_cog_mod, log_setup)
-    cog = WoWCog(DungeonsBot(forum=forum, thread=thread))
-    cog.data = WoWData(str(tmp_path / "wow.db"))
-    CREATED_COGS.append(cog)
-    await cog.data.set_setting("dungeons_guide_thread_id", "5555")
-
-    await cog.publish_dungeons_guide()
-
-    forum.create_thread.assert_not_awaited()
-    thread.get_partial_message.assert_called_once_with(5555)
-    thread.get_partial_message.return_value.edit.assert_awaited_once_with(
-        content=wow_cog_mod.DUNGEONS_GUIDE_TEXT
-    )
-    thread.edit.assert_awaited_once_with(pinned=True)
 
 
 @pytest.mark.asyncio
@@ -4020,7 +3945,6 @@ async def test_black_lotus_inactive_stays_silent(
     cog.sync_guild_role = AsyncMock()
     cog._run_scheduled_digest = AsyncMock()
     cog._auto_publish_panel = AsyncMock()
-    cog._auto_publish_dungeons_guide = AsyncMock()
     cog._startup_health_check = AsyncMock()
     await cog._roster_refresh_loop()
     await cog._poll_loop()
