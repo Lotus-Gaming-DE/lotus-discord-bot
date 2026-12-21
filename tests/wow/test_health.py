@@ -173,7 +173,6 @@ async def test_startup_check_stays_quiet_when_all_is_fine(
         wow_cog_mod.DEFAULT_CLAIM_REVIEW_CHANNEL_ID,
         4242,  # announcement channel configured via /wow setup
         wow_cog_mod.DEFAULT_PANEL_CHANNEL_ID,
-        wow_cog_mod.DUNGEONS_FORUM_CHANNEL_ID,
         health.DUO_FORUM_CHANNEL_ID,
         health.MARKETPLACE_FORUM_CHANNEL_ID,
         health.COMMUNITY_PANEL_CHANNEL_ID,

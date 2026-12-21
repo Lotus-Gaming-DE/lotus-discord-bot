@@ -68,34 +68,6 @@ CLASSIC_PANEL_ENABLED = False
 BLACK_LOTUS_ACTIVE = False
 # Role changes are batched so a rush of clicks edits the counter panel once.
 DEFAULT_DIGEST_HOUR = 9
-# Forum channel where Raid-Helper posts dungeon-run events. Raid-Helper is a
-# THIRD-PARTY bot — we can't drive its /create flow ourselves, so this bot
-# only maintains a pinned, purely informational how-to post here (see
-# DUNGEONS_GUIDE_TEXT / publish_dungeons_guide).
-DUNGEONS_FORUM_CHANNEL_ID = 1214627449804165170
-# A separate dungeon bot now handles dungeon runs; while this is False the
-# pinned how-to post is not posted and an existing one is deleted.
-DUNGEONS_GUIDE_ENABLED = False
-# Raid-Helper's bot user id (not the /create command's own id, used below —
-# those are two different Discord snowflakes), so we can @-mention it.
-RAID_HELPER_BOT_ID = 579155972115660803
-# Slash-command mention for Raid-Helper's own /create — a real </name:id>
-# mention (not backtick text) so it's directly clickable and unambiguous,
-# no need to tell people to look for the right bot icon anymore.
-DUNGEONS_GUIDE_TEXT = (
-    "# ⚔️ Dungeon-Run erstellen\n"
-    "**1.** Klicke auf </create:885023455739777079> in "
-    "<#1521609258066641037> oder <#1152491425422901248>.\n\n"
-    f"**2.** <@{RAID_HELPER_BOT_ID}> fragt dich Schritt für Schritt nach Titel, "
-    "Beschreibung, Forum (wähle <#1214627449804165170>) und Zeitpunkt "
-    "(z. B. `Heute 19:00`).\n\n"
-    "**⚠️ Wichtig, das übersehen viele:** Bei jeder dieser Fragen ganz "
-    "normal **im Chat antworten** (tippen + abschicken) — **nicht** "
-    "anklicken. Nur im **allerletzten** Schritt (die Übersicht mit der "
-    "Nummernliste) klickst du auf **Finish**, um den Run wirklich zu "
-    "erstellen.\n\n"
-    "Danach landet dein Run automatisch hier in <#1214627449804165170>. 🪷"
-)
 # Guild role the bot fully owns: granted to every member with at least one
 # verified char claim, stripped from everyone else. Reconciled hourly plus
 # on each claim verify/release so it always mirrors the claim table.
@@ -487,7 +459,6 @@ class WoWCog(ManagedTaskCog):
     async def _poll_loop(self) -> None:
         await self.bot.wait_until_ready()
         await self._auto_publish_panel()
-        await self._auto_publish_dungeons_guide()
         try:
             await self._startup_health_check()
         except Exception as exc:  # pragma: no cover - defensive logging
@@ -738,87 +709,6 @@ class WoWCog(ManagedTaskCog):
                 )
         except Exception as exc:
             logger.error("[WoWCog] Auto-Publish fehlgeschlagen: %s", exc, exc_info=True)
-
-    async def publish_dungeons_guide(self) -> None:
-        """Create or refresh the pinned how-to post in the dungeons forum.
-
-        Purely informational (see ``DUNGEONS_GUIDE_TEXT``) — no tags, no
-        buttons, nothing interactive, since the actual event creation
-        happens entirely inside the third-party Raid-Helper bot. Mirrors
-        Duo's/Marketplace's "edit the tracked post in place, else create a
-        new one" hub pattern, using WoWData's generic settings store since
-        this is a single string, not worth a dedicated table.
-        """
-        if not DUNGEONS_GUIDE_ENABLED:
-            await self._remove_dungeons_guide()
-            return
-        channel = self.bot.get_channel(DUNGEONS_FORUM_CHANNEL_ID)
-        if not isinstance(channel, discord.ForumChannel):
-            logger.warning(
-                "[WoWCog] Dungeons-Forum %s nicht gefunden.",
-                DUNGEONS_FORUM_CHANNEL_ID,
-            )
-            return
-        guide_id = await self.data.get_setting("dungeons_guide_thread_id")
-        if guide_id:
-            try:
-                thread = self.bot.get_channel(
-                    int(guide_id)
-                ) or await self.bot.fetch_channel(int(guide_id))
-                if isinstance(thread, discord.Thread):
-                    await thread.get_partial_message(int(guide_id)).edit(
-                        content=DUNGEONS_GUIDE_TEXT
-                    )
-                    await self._try_pin_thread(thread)
-                    return
-            except (discord.NotFound, discord.Forbidden, discord.HTTPException):
-                logger.info(
-                    "[WoWCog] Bestehende Dungeons-Anleitung nicht editierbar — neu."
-                )
-        created = await channel.create_thread(
-            name="⚔️ Dungeon-Run erstellen – Anleitung", content=DUNGEONS_GUIDE_TEXT
-        )
-        await self.data.set_setting("dungeons_guide_thread_id", str(created.thread.id))
-        await self._try_pin_thread(created.thread)
-
-    async def _remove_dungeons_guide(self) -> None:
-        """Delete the tracked how-to post (only ever a thread of the dungeons forum)."""
-        guide_id = await self.data.get_setting("dungeons_guide_thread_id")
-        if not guide_id:
-            return
-        try:
-            thread = self.bot.get_channel(
-                int(guide_id)
-            ) or await self.bot.fetch_channel(int(guide_id))
-            if (
-                isinstance(thread, discord.Thread)
-                and thread.parent_id == DUNGEONS_FORUM_CHANNEL_ID
-            ):
-                await thread.delete()
-        except discord.NotFound:
-            pass
-        except discord.HTTPException as exc:
-            logger.warning("[WoWCog] Dungeons-Anleitung nicht löschbar: %s", exc)
-            return
-        await self.data.set_setting("dungeons_guide_thread_id", "")
-        logger.info("[WoWCog] Dungeons-Anleitung entfernt.")
-
-    async def _try_pin_thread(self, thread: discord.Thread) -> None:
-        try:
-            await thread.edit(pinned=True)
-        except (discord.HTTPException, TypeError) as exc:
-            logger.warning("[WoWCog] Thread %s nicht angepinnt: %s", thread.id, exc)
-
-    async def _auto_publish_dungeons_guide(self) -> None:
-        try:
-            await self.publish_dungeons_guide()
-            logger.info("[WoWCog] Dungeons-Anleitung beim Start abgeglichen.")
-        except Exception as exc:
-            logger.error(
-                "[WoWCog] Dungeons-Anleitung-Publish fehlgeschlagen: %s",
-                exc,
-                exc_info=True,
-            )
 
     async def set_announcement_channel(self, channel_id: int) -> None:
         await self.data.set_setting("announcement_channel_id", str(channel_id))
