@@ -8,7 +8,7 @@ Discord bot of the Lotus Gaming community (guild "Black Lotus"). Python 3.13, di
 
 **Current focus: WoW Forever** (launched 04.11.2026, a Retail-based client with Classic-era content). The Classic Hardcore guild on Soulseeker is on hold; its features stay in the code but several are switched off (see "Switches").
 
-Related repositories (separate, do not edit from here): `lotus-wow-addons` (in-game addons, incl. LotusDiscordBridge whose export the WoW cog imports) and `lotus-link` (central group finder bot for Forever).
+Related repositories (separate, do not edit from here): `lotus-wow-addons` (in-game addons, incl. LotusDiscordBridge whose export the WoW cog imports) and `lotus-link` (central group finder bot for Forever). Flows that span game, website and Discord (e.g. Battle.net link → guild role) are mapped in `lotus-link/docs/ablaeufe/`; check them before changing what this bot reads from Lotus Link.
 
 ## Repository Layout
 
@@ -60,6 +60,7 @@ wow_crystal_work/       Local scratch, gitignored, not part of the bot
 - Background work goes through `ManagedTaskCog.create_task` so unload/shutdown stops it.
 - Code, comments and logs in English; user-facing text in German.
 - Only delete Discord messages/threads the bot created and tracks itself.
+- Case check before building: for every new button, command or automatic message, go through who can trigger or receive it (owner, guild leader, member, not linked, left the server or guild, twink) and what must happen for each; every case that decides behaviour gets a test.
 
 ## Switches (module constants)
 
